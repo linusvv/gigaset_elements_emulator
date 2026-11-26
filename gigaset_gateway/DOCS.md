@@ -166,6 +166,12 @@ Every paired node appears through MQTT discovery, grouped under the base:
 - base: identifier, address, alarm state, alarm mode selector, a *Pairing*
   binary sensor that is on while the pairing window is open, and *Last
   paired device* with the type and id of the newest node as attributes
+- base: an *Activity* sensor with a short German log of what is happening
+  (pairing requested, picked up by the base, pairing window open, new device
+  paired, device reporting, device removed, warnings). The state is the newest
+  line, the `entries` attribute holds the last 40 with time and level, for a
+  Markdown card on a setup dashboard
+- every node: a *Last seen* timestamp (diagnostic), updated on each message
 - buttons for pairing, unpairing, forgetting, listing nodes and (re)calibration
 
 Devices are named after their type (for example *Gigaset Window sensor

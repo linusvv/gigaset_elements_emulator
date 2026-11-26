@@ -246,5 +246,105 @@ class ModelNameTests(unittest.TestCase):
         self.assertEqual(gateway.DEVICE_NAMES["ps01"], "Gigaset Motion detector")
 
 
+class ActivityLogTests(unittest.TestCase):
+    def test_activity_is_published_for_announced_base(self) -> None:
+        mqtt = bridge()
+        mqtt.log_activity("vor der Base")
+        mqtt.announce_base(BASE, "home")
+        self.assertIn(
+            f"homeassistant/sensor/gigaset_base_{BASE}_activity/config", configs(mqtt)
+        )
+        mqtt.log_activity("Neues Gerät angelernt: Klimasensor 0355533e07.", "success", "0355533e07")
+        document = json.loads(last_value(mqtt, f"gigaset/base/{BASE}/activity"))
+        self.assertEqual(document["text"], "Neues Gerät angelernt: Klimasensor 0355533e07.")
+        self.assertEqual(document["level"], "success")
+        self.assertEqual(
+            [entry["text"] for entry in document["entries"]],
+            ["Neues Gerät angelernt: Klimasensor 0355533e07.", "vor der Base"],
+        )
+        self.assertEqual(document["entries"][0]["device"], "0355533e07")
+
+    def test_activity_is_capped(self) -> None:
+        mqtt = bridge()
+        mqtt.announce_base(BASE, "home")
+        for number in range(gateway.ACTIVITY_LIMIT + 5):
+            mqtt.log_activity(f"Eintrag {number}")
+        document = json.loads(last_value(mqtt, f"gigaset/base/{BASE}/activity"))
+        self.assertEqual(len(document["entries"]), gateway.ACTIVITY_LIMIT)
+
+    def test_last_seen_sensor(self) -> None:
+        mqtt = bridge()
+        mqtt.publish_event(
+            {"device_type": "is01", "device_id": "0300000001", "sink": "ver", "payload": "1"},
+            BASE,
+        )
+        seen = configs(mqtt)["homeassistant/sensor/gigaset_is01_0300000001_last_seen/config"]
+        self.assertEqual(seen["device_class"], "timestamp")
+        mqtt.remove_device("gigaset/is01/0300000001", "gigaset_is01_0300000001")
+        cleared = {topic for topic, payload, _r in mqtt.client.published if payload == ""}
+        self.assertIn("homeassistant/sensor/gigaset_is01_0300000001_last_seen/config", cleared)
+        self.assertIn("gigaset/is01/0300000001/last_seen", cleared)
+
+
+class DeviceActivityTests(unittest.TestCase):
+    def _fake(self):
+        lines = []
+        mqtt = SimpleNamespace(
+            log_activity=lambda text, level="info", device="": lines.append((text, level)),
+            note_seen=lambda *_args: None,
+        )
+        return SimpleNamespace(mqtt=mqtt, activity_seen={}), lines
+
+    def _event(self, payload="ok"):
+        return {"device_type": "cl01", "device_id": "0355533e07", "payload": payload}
+
+    def test_paired_seen_and_throttled(self) -> None:
+        fake, lines = self._fake()
+        run = gateway.Gateway._device_activity
+        run(fake, self._event(), "cl01/0355533e07", True)
+        run(fake, self._event(), "cl01/0355533e07", False)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0][1], "success")
+        self.assertIn("Neues Gerät angelernt: Klimasensor 0355533e07", lines[0][0])
+        fake.activity_seen["cl01/0355533e07"] -= gateway.ACTIVITY_SEEN_INTERVAL + 60
+        run(fake, self._event(), "cl01/0355533e07", False)
+        self.assertIn("meldet sich wieder", lines[-1][0])
+
+    def test_unpaired(self) -> None:
+        fake, lines = self._fake()
+        gateway.Gateway._device_activity(fake, self._event("deleted"), "cl01/0355533e07", False)
+        self.assertEqual(lines, [("Klimasensor 0355533e07 wurde von der Base abgemeldet.", "success")])
+
+
+class CreFeedbackTests(unittest.TestCase):
+    def _fake(self, pairing_until):
+        lines, pairing = [], []
+        mqtt = SimpleNamespace(
+            log_activity=lambda text, level="info", device="": lines.append((text, level)),
+            set_pairing=lambda base, active: pairing.append((base, active)),
+        )
+        fake = SimpleNamespace(
+            mqtt=mqtt, pairing_until=pairing_until, base_name=lambda _peer: BASE
+        )
+        return fake, lines, pairing
+
+    def test_window_open(self) -> None:
+        fake, lines, _pairing = self._fake({})
+        gateway.Gateway._cre_feedback(fake, "gwctl parovaci okno se zavre za 600 s", "192.168.178.172")
+        self.assertEqual(lines[0][1], "success")
+        self.assertIn("10 min", lines[0][0])
+
+    def test_window_expired_without_device(self) -> None:
+        fake, lines, pairing = self._fake({BASE: 0.0})
+        gateway.Gateway._cre_feedback(fake, "gwctl auto-pairoff [Sent JSON object]", "192.168.178.172")
+        self.assertEqual(lines[0][1], "warning")
+        self.assertEqual(pairing, [(BASE, False)])
+
+    def test_auto_pairoff_after_stop_is_silent(self) -> None:
+        fake, lines, _pairing = self._fake({})
+        gateway.Gateway._cre_feedback(fake, "gwctl auto-pairoff [x]", "192.168.178.172")
+        self.assertEqual(lines, [])
+
+
 if __name__ == "__main__":
     unittest.main()

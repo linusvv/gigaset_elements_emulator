@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable
@@ -47,6 +48,73 @@ DEVICE_MODELS = {
     "sp02": "Plug 2.0",
 }
 DEVICE_NAMES = {code: f"Gigaset {label}" for code, label in DEVICE_MODELS.items()}
+
+# German texts for the activity log that Home Assistant shows on the setup
+# dashboard (sensor "Activity" of the base).  The console log stays technical.
+ACTIVITY_DEVICE_LABELS = {
+    "ws02": "Fenstersensor",
+    "ds02": "Türsensor",
+    "um01": "Universalsensor",
+    "ps01": "Bewegungsmelder",
+    "ps02": "Bewegungsmelder",
+    "sd01": "Rauchmelder",
+    "bn01": "Taster",
+    "is01": "Sirene",
+    "ts01": "Thermostat",
+    "cl01": "Klimasensor",
+    "sp01": "Steckdose",
+    "sp02": "Steckdose 2.0",
+}
+ACTIVITY_ACTION_LABELS = {
+    "pair_start": "Anlernen starten",
+    "pair_stop": "Anlernen beenden",
+    "reglist": "Geräteliste abfragen",
+    "unpair": "Abmelden",
+    "deleteall": "Alle Geräte abmelden",
+    "alarm_ack": "Alarm quittieren",
+    "mode_home": "Alarmmodus Zuhause",
+    "mode_away": "Alarmmodus Abwesend",
+    "mode_night": "Alarmmodus Nacht",
+    "mode_custom": "Alarmmodus Benutzerdefiniert",
+    "plug_on": "Einschalten",
+    "plug_off": "Ausschalten",
+    "calibrate": "Kalibrieren",
+    "cal_reset": "Kalibrierung zurücksetzen",
+    "calibrate_step1": "Kalibrierung Schritt 1",
+    "calibrate_step2": "Kalibrierung Schritt 2",
+    "thermostat_setpoint": "Solltemperatur setzen",
+    "endnodes_cleanup": "Geräteliste der Base aufräumen",
+}
+ACTIVITY_MODE_LABELS = {
+    "home": "Zuhause",
+    "away": "Abwesend",
+    "night": "Nacht",
+    "custom": "Benutzerdefiniert",
+}
+# Frequent commands (automations switching a plug) would push everything
+# else out of the short activity list, and their result is visible anyway.
+ACTIVITY_QUIET_ACTIONS = {"plug_on", "plug_off", "thermostat_setpoint"}
+# Newest entries first; kept small so the HA attribute stays well below 16 kB.
+ACTIVITY_LIMIT = 40
+# A device that keeps reporting is listed again after this much silence.
+ACTIVITY_SEEN_INTERVAL = 15 * 60
+CRE_PAIR_WINDOW_RE = re.compile(r"parovaci okno se zavre za (\d+) s")
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def activity_device(type_code: str, device_id: str) -> str:
+    """German name of a device for the activity log, e.g. "Klimasensor 0355533e07"."""
+    label = ACTIVITY_DEVICE_LABELS.get(type_code, type_code)
+    return f"{label} {device_id}".strip()
+
+
+def activity_action(action: str) -> str:
+    if action.startswith("pattern_"):
+        return f"Sirenenmuster {action[len('pattern_'):]}"
+    return ACTIVITY_ACTION_LABELS.get(action, action)
 
 PLUG_TYPES = {"sp01", "sp02"}
 PLUG_SWITCH_PAYLOADS = {
@@ -141,6 +209,7 @@ DISCOVERY_SUFFIXES = (
     ("sensor", "_pressure"),
     ("sensor", "_ver"),
     ("sensor", "_hwver"),
+    ("sensor", "_last_seen"),
     ("sensor", "_event"),
     ("sensor", "_thermostat_status"),
     ("sensor", "_valve_position"),
@@ -171,6 +240,7 @@ BASE_DISCOVERY_SUFFIXES = (
     ("sensor", "_ip"),
     ("sensor", "_uptime"),
     ("sensor", "_last_paired"),
+    ("sensor", "_activity"),
     ("binary_sensor", "_alarm"),
     ("binary_sensor", "_pairing"),
     ("select", "_mode"),
@@ -179,7 +249,9 @@ BASE_DISCOVERY_SUFFIXES = (
     ("button", "_reglist"),
     ("button", "_alarm_ack"),
 )
-BASE_STATE_TOPICS = ("id", "ip", "uptime", "mode", "alarm", "pairing", "last_paired")
+BASE_STATE_TOPICS = (
+    "id", "ip", "uptime", "mode", "alarm", "pairing", "last_paired", "activity",
+)
 
 # The base keeps a pairing window open for 600 s (PAIR_TIMER in gwctl).  The
 # pairing binary_sensor falls back to off after the same time, since the base
@@ -210,6 +282,7 @@ STATE_TOPICS = (
     "siren",
     "pattern",
     "state",
+    "last_seen",
 )
 
 # Temata, ktera nesou okamzikovou udalost, ne stav.  Pri obnove po startu se
@@ -1233,6 +1306,11 @@ class MqttBridge:
         # Bases whose pairing state has been reset to OFF since start-up.
         self.seeded_pairing: set[str] = set()
         self.replaying = False
+        # German activity log for the dashboard, newest first.  Shared by all
+        # bases: with a single base (the usual case) that is exactly its log.
+        self.activity_lock = threading.Lock()
+        self.activity_entries: list[dict[str, str]] = []
+        self.activity_bases: set[str] = set()
         if not config.get("enabled", False):
             return
 
@@ -1488,6 +1566,67 @@ class MqttBridge:
         if base_key not in self.seeded_pairing:
             self.seeded_pairing.add(base_key)
             self.publish(f"{self.base_topic}/base/{base_key}/pairing", "OFF")
+        self._base_sensor(
+            base_key,
+            "activity",
+            "Activity",
+            {
+                "icon": "mdi:text-box-outline",
+                "value_template": "{{ value_json.text }}",
+                "json_attributes_topic": f"{self.base_topic}/base/{base_key}/activity",
+            },
+        )
+        with self.activity_lock:
+            new_base = base_key not in self.activity_bases
+            self.activity_bases.add(base_key)
+        if new_base and self.activity_entries:
+            self._publish_activity(base_key)
+
+    def log_activity(self, text: str, level: str = "info", device: str = "") -> None:
+        """Add one German line to the activity log shown in Home Assistant.
+
+        level is "info", "success" or "warning"; device is the device id the
+        line is about, so the dashboard can show the name given in HA.
+        """
+        entry = {
+            "time": utc_now_iso(),
+            "text": text,
+            "level": level,
+        }
+        if device:
+            entry["device"] = device
+        with self.activity_lock:
+            self.activity_entries = [entry] + self.activity_entries[: ACTIVITY_LIMIT - 1]
+            bases = sorted(self.activity_bases)
+        print(f"AKTIVITÄT {text}", flush=True)
+        for base_key_value in bases:
+            self._publish_activity(base_key_value)
+
+    def _publish_activity(self, base_key_value: str) -> None:
+        with self.activity_lock:
+            entries = list(self.activity_entries)
+        latest = entries[0] if entries else {"text": "", "time": "", "level": "info"}
+        self.publish(
+            f"{self.base_topic}/base/{base_key_value}/activity",
+            json.dumps(
+                {
+                    # HA limits a state to 255 characters.
+                    "text": latest["text"][:250],
+                    "time": latest["time"],
+                    "level": latest["level"],
+                    "entries": entries,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+        )
+
+    def note_seen(self, type_code: str, device_id: str) -> None:
+        """Remember when a device last sent anything (not during start-up replay)."""
+        self.publish(
+            f"{self.base_topic}/{type_code}/{device_id}/last_seen",
+            utc_now_iso(),
+        )
 
     def set_pairing(self, base_key: str, active: bool) -> None:
         """Mirror the pairing window of one base in Home Assistant."""
@@ -2214,6 +2353,18 @@ class MqttBridge:
         common = self._common(type_code, device_id, base)
 
         self._device_controls(root, object_id, common, type_code)
+        self.discovery(
+            "sensor",
+            f"{object_id}_last_seen",
+            {
+                **common,
+                "name": "Last seen",
+                "state_topic": f"{root}/last_seen",
+                "device_class": "timestamp",
+                "entity_category": "diagnostic",
+                "unique_id": f"{object_id}_last_seen",
+            },
+        )
         if type_code in PLUG_TYPES:
             self._plug_switch(root, object_id, common, type_code)
         self.publish(f"{root}/raw", json.dumps(event, separators=(",", ":")))
@@ -2551,6 +2702,8 @@ class Gateway:
         # not reach the gateway for a while), and closing the pairing window
         # once per replayed device would only flood the command queue.
         self.pairing_until: dict[str, float] = {}
+        # Device key -> when the activity log last mentioned it.
+        self.activity_seen: dict[str, float] = {}
         self.mqtt = MqttBridge(
             config.get("mqtt", {}),
             self.request_control_action,
@@ -2800,6 +2953,17 @@ class Gateway:
                 f"{request['device_type']} {request['device_id']}".rstrip(),
                 flush=True,
             )
+            if request["action"] in ACTIVITY_QUIET_ACTIONS:
+                continue
+            target = (
+                f" für {activity_device(request['device_type'], request['device_id'])}"
+                if request["device_id"]
+                else ""
+            )
+            self.mqtt.log_activity(
+                f"Base hat „{activity_action(request['action'])}“{target} abgeholt.",
+                device=request["device_id"],
+            )
         return "".join(control_poll_line(request) + "\n" for request in queued)
 
     def _resolve_target_peers(self, request: dict[str, str]) -> list[str]:
@@ -2865,6 +3029,11 @@ class Gateway:
         )
         note = "" if existed else " (v evidenci nebylo)"
         print(f"CONTROL FORGET {key} smazáno lokálně{note}", flush=True)
+        self.activity_seen.pop(key, None)
+        self.mqtt.log_activity(
+            f"{activity_device(device_type, device_id)} aus Home Assistant entfernt.",
+            device=device_id,
+        )
 
     def request_control_action(
         self,
@@ -2873,6 +3042,7 @@ class Gateway:
         device_id: str,
         base_key: str = "",
         command: str = "",
+        quiet: bool = False,
     ) -> None:
         """Zaradit pozadavek z MQTT do stejne fronty jako soubor s pozadavky."""
         if action == "forget":
@@ -2892,6 +3062,7 @@ class Gateway:
                 normalized = normalize_control_request(item)
             except ValueError as error:
                 print(f"CONTROL MQTT odmítnuto: {error}", flush=True)
+                self.mqtt.log_activity(f"Befehl abgelehnt: {error}", "warning")
                 return
             normalized["base"] = base_key
             self.mqtt_control_requests.append(normalized)
@@ -2910,12 +3081,26 @@ class Gateway:
             + (f" base={base_key}" if base_key else ""),
             flush=True,
         )
+        if not quiet and action not in ACTIVITY_QUIET_ACTIONS:
+            target = (
+                f" für {activity_device(device_type, device_id)}" if device_id else ""
+            )
+            if action == "pair_start":
+                text = "Anlernen angefordert – die Base holt den Befehl in wenigen Sekunden ab."
+            else:
+                text = f"„{activity_action(action)}“{target} angefordert."
+            self.mqtt.log_activity(text, device=device_id)
         if not self.control_poll_seen_peers:
             print(
                 "CONTROL POZOR: základna si zatím ani jednou nepřišla pro příkaz, "
                 f"zkontrolujte dostupnost http://{self.local_address or '?'}:"
                 f"{self.control_poll_port}/gwctl z její sítě",
                 flush=True,
+            )
+            self.mqtt.log_activity(
+                "Die Base hat seit dem Start des Gateways noch keinen Befehl abgeholt. "
+                "Ist sie eingeschaltet und im Netzwerk erreichbar?",
+                "warning",
             )
 
     def pairing_open(self, base: str) -> bool:
@@ -2935,6 +3120,9 @@ class Gateway:
             return
         self.control_poll_seen_peers.add(peer)
         print(f"CONTROL POLL kanál navázán z {peer}", flush=True)
+        self.mqtt.log_activity(
+            f"Base {peer} ist verbunden und holt Befehle ab.", "success"
+        )
 
     def _save_command_state(self) -> None:
         atomic_json_write(
@@ -3063,6 +3251,7 @@ class Gateway:
                 self.handled_control_ids.add(str(item["id"]))
                 self._save_command_state()
                 print(f"CONTROL odmítnuto: {error}", flush=True)
+                self.mqtt.log_activity(f"Befehl abgelehnt: {error}", "warning")
                 continue
             # Volitelne pole "base" (base_key) rika, ktere zakladne pozadavek
             # patri - potreba jen u akci vazanych na zakladnu, jakmile je jich
@@ -3256,7 +3445,7 @@ class Gateway:
         return target
 
     @staticmethod
-    def _print_cre_log(path: str, text: str, peer: str) -> None:
+    def _print_cre_log(path: str, text: str, peer: str) -> str | None:
         """Vypsat hlaseni z Lua knihoven bezicich na zakladne.
 
         Peer je v hlasce nutny - se dvema a vic zakladnami jinak nejde
@@ -3265,7 +3454,7 @@ class Gateway:
         """
         match = CRE_DIAG_RE.match(path)
         if match is None:
-            return
+            return None
         try:
             payload = json.loads(text)
         except json.JSONDecodeError:
@@ -3273,6 +3462,32 @@ class Gateway:
         location = str(payload.get("location", "")).rsplit("/", 1)[-1]
         message = payload.get("message", text)
         print(f"CRE {match.group('level').upper()} {peer} {location} {message}", flush=True)
+        return str(message)
+
+    def _cre_feedback(self, message: str, peer: str) -> None:
+        """Turn the gwctl messages that matter for pairing into activity lines."""
+        base = self.base_name(peer)
+        window = CRE_PAIR_WINDOW_RE.search(message)
+        if window is not None:
+            minutes = max(1, int(window.group(1)) // 60)
+            self.mqtt.log_activity(
+                f"Anlernfenster ist offen ({minutes} min). "
+                "Jetzt das Gerät in den Anlernmodus bringen.",
+                "success",
+            )
+        elif "gwctl auto-pairoff" in message and (
+            base in self.pairing_until or "" in self.pairing_until
+        ):
+            # pair_stop and a newly paired device both clear pairing_until,
+            # so getting here means the window ran out without a new device.
+            self.pairing_until.pop(base, None)
+            self.pairing_until.pop("", None)
+            self.mqtt.set_pairing(base, False)
+            self.mqtt.log_activity(
+                "Anlernfenster ist abgelaufen, ohne dass sich ein neues Gerät "
+                "gemeldet hat.",
+                "warning",
+            )
 
     def record(self, method: str, path: str, body: bytes, peer: str) -> None:
         if method == "POST" and path.startswith("/api/v1/bs/sink/diagnostic"):
@@ -3293,10 +3508,16 @@ class Gateway:
         with self.log_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-        self._print_cre_log(path, text, peer)
+        cre_message = self._print_cre_log(path, text, peer)
+        if cre_message:
+            self._cre_feedback(cre_message, peer)
         if path.startswith("/api/v1/bs/sink/unknown"):
             # Sem zakladna hlasi prikaz, kteremu uzel nerozumel (ule/error.c).
             print(f"UZEL ODMÍTL {peer} {text.strip()}", flush=True)
+            self.mqtt.log_activity(
+                f"Ein Gerät hat einen Befehl nicht angenommen: {text.strip()[:150]}",
+                "warning",
+            )
 
         self.remember_base_identity(peer, base_identity_from_action(path, text))
 
@@ -3321,6 +3542,9 @@ class Gateway:
             self.alarm_modes[base] = confirmed
             self._save_command_state()
             print(f"REZIM {base} -> {confirmed}", flush=True)
+            self.mqtt.log_activity(
+                f"Alarmmodus der Base: {ACTIVITY_MODE_LABELS.get(confirmed, confirmed)}."
+            )
         if base not in self.announced_bases:
             self.announced_bases.add(base)
             with self.lock:
@@ -3384,6 +3608,7 @@ class Gateway:
         if device_base_changed:
             self._save_command_state()
         self.mqtt.publish_event(event, base)
+        self._device_activity(event, key, newly_paired and self.pairing_open(base))
         if newly_paired and not self.pairing_open(base):
             print(f"NOVÉ ZAŘÍZENÍ {key} od {base} (mimo párovací okno)", flush=True)
         elif newly_paired:
@@ -3398,7 +3623,7 @@ class Gateway:
             self.mqtt.note_paired(
                 base, event["device_type"], event["device_id"], record["received_at"]
             )
-            self.request_control_action("pair_stop", "", "", base)
+            self.request_control_action("pair_stop", "", "", base, quiet=True)
         # Ohlaseni uzlu (sink/dev) zadny "payload" nema, a prave v nem uzel
         # popisuje sam sebe - bez cele zpravy by to zapadlo.
         detail = "" if event["payload"] is not None else f" raw={text.strip()}"
@@ -3407,6 +3632,38 @@ class Gateway:
             f"seq={event['seq_number']} ts={event['timestamp']}{detail}",
             flush=True,
         )
+
+    def _device_activity(self, event: dict[str, Any], key: str, paired: bool) -> None:
+        """Log when a device shows up, for the dashboard's activity list."""
+        type_code = event["device_type"]
+        device_id = event["device_id"]
+        name = activity_device(type_code, device_id)
+        if event["payload"] == "deleted":
+            self.activity_seen.pop(key, None)
+            self.mqtt.log_activity(
+                f"{name} wurde von der Base abgemeldet.", "success", device_id
+            )
+            return
+        self.mqtt.note_seen(type_code, device_id)
+        now = time.time()
+        last = self.activity_seen.get(key)
+        if paired:
+            self.activity_seen[key] = now
+            self.mqtt.log_activity(
+                f"Neues Gerät angelernt: {name}. Das Anlernfenster wird geschlossen.",
+                "success",
+                device_id,
+            )
+        elif last is None:
+            self.activity_seen[key] = now
+            self.mqtt.log_activity(f"{name} meldet sich.", device=device_id)
+        elif now - last >= ACTIVITY_SEEN_INTERVAL:
+            self.activity_seen[key] = now
+            minutes = int((now - last) // 60)
+            self.mqtt.log_activity(
+                f"{name} meldet sich wieder (letzter Eintrag vor {minutes} min).",
+                device=device_id,
+            )
 
     def snapshot(self) -> bytes:
         with self.lock:

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.71
+
+- New *Activity* sensor on the base: a German log for the dashboard that
+  gives feedback while setting up. It shows when a command is requested and
+  when the base picked it up, when the pairing window is open or ran out
+  without a new device, which device was paired, when a device reports (again
+  after 15 minutes of silence), unpairing and forgetting, and warnings such
+  as a base that never fetches commands. Plug switching is left out so
+  automations do not flood it. The same lines appear in the add-on log as
+  `AKTIVITÄT ...`.
+- New *Last seen* timestamp sensor on every device.
+
 ## 1.0.70
 
 - A device the gateway has not seen before only counts as "just paired"
