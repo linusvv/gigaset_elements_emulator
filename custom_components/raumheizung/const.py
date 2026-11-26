@@ -23,6 +23,9 @@ LAYOUT_CHECK_DELAY = 10
 # this often (seconds); a thermostat that keeps refusing is not flooded.
 RECHECK_SECONDS = 900
 
+# Seconds after start-up (or a reload) before the valves are checked once.
+STARTUP_CHECK_DELAY = 30
+
 # extra_state_attributes["role"] of every entity, so dashboards can find them.
 ROLE_TEMPERATURE = "room_temperature"
 ROLE_VALVES = "valves"

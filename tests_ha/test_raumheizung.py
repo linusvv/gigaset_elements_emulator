@@ -236,7 +236,7 @@ async def test_rooms_join_a_heating_zone(hass: HomeAssistant) -> None:
     assert hass.states.get(_entity(hass, "select", f"zone_{kitchen.id}")).state == "Zu Wohnzimmer"
 
 
-async def test_thermostat_set_by_hand_is_closed(hass: HomeAssistant) -> None:
+async def test_thermostat_set_by_hand_is_closed(hass: HomeAssistant, freezer) -> None:
     """A Gigaset thermostat at 21 °C is not closed: the zone sends its 5 °C."""
     from homeassistant.helpers import device_registry as dr
 
@@ -262,9 +262,11 @@ async def test_thermostat_set_by_hand_is_closed(hass: HomeAssistant) -> None:
     set_temperature = async_mock_service(hass, "climate", "set_temperature")
 
     valves = _entity(hass, "switch", f"{area.id}_valves")
-    entity = hass.data["entity_components"]["switch"].get_entity(valves)
     assert hass.states.get(valves).attributes["actuators"][0]["open"] is None
-    await entity.async_turn_off()
+    assert not set_temperature
+    # The zone is off: checked once after start-up, no change needed.
+    freezer.tick(31)
+    async_fire_time_changed(hass)
     await hass.async_block_till_done()
     # 5 °C straight to the thermostat, never an "off".
     assert [dict(call.data) for call in set_temperature] == [

@@ -10,10 +10,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import RECHECK_SECONDS, ROLE_ACTUATOR, ROLE_AUTO_TPI, ROLE_SOURCE, ROLE_VALVES, VTHERM_DOMAIN
+from .const import RECHECK_SECONDS, STARTUP_CHECK_DELAY, ROLE_ACTUATOR, ROLE_AUTO_TPI, ROLE_SOURCE, ROLE_VALVES, VTHERM_DOMAIN
 from .model import (
     Actuator,
     Room,
@@ -67,6 +68,16 @@ class Valves(RoomEntity, SwitchEntity, RestoreEntity):
             self.async_on_remove(
                 async_track_state_change_event(self.hass, sorted(watched), self._valve_changed)
             )
+
+        # A thermostat already away from where the zone wants it reports no
+        # change, so check once after start-up, when the MQTT states are in.
+        @callback
+        def _started(_hass) -> None:
+            self.async_on_remove(
+                async_call_later(self.hass, STARTUP_CHECK_DELAY, self._valve_changed)
+            )
+
+        self.async_on_remove(async_at_started(self.hass, _started))
 
     @callback
     def _valve_changed(self, _event) -> None:
