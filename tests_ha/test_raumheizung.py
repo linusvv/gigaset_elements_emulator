@@ -99,18 +99,25 @@ async def test_fused_temperature_and_choices(hass: HomeAssistant) -> None:
 
 async def test_valves_switch_drives_the_room_valves(hass: HomeAssistant) -> None:
     area_id = await _room(hass)
+    await _setup(hass)
+    # Mocked after setup, so they replace the real switch services: the
+    # Gigaset valve here is only a registry entry with a state.
     turn_on = async_mock_service(hass, "switch", "turn_on")
     turn_off = async_mock_service(hass, "switch", "turn_off")
-    await _setup(hass)
 
     valves = _entity(hass, "switch", f"{area_id}_valves")
-    # The mocked switch services replace the real ones, so call the entity
-    # through its platform instead of the service.
+    # With the services mocked, the room entities are called directly.
     entity = hass.data["entity_components"]["switch"].get_entity(valves)
     await entity.async_turn_on()
     await hass.async_block_till_done()
     assert [call.data["entity_id"] for call in turn_on] == ["switch.kachelofen_heating_valve"]
     assert hass.states.get(valves).state == "on"
+
+    # Once the valve reports open, turning the room on again sends nothing.
+    hass.states.async_set("switch.kachelofen_heating_valve", "on")
+    await entity.async_turn_on()
+    await hass.async_block_till_done()
+    assert len(turn_on) == 1
 
     # A valve taken out of the room is closed.
     choice = hass.data["entity_components"]["switch"].get_entity(
