@@ -44,6 +44,10 @@ class Actuator:
     entity_id: str
     name: str
     kind: str
+    # The climate entity whose target shows where the valve really is.  A
+    # Gigaset thermostat has no "off": closed is 5 °C, open 30 °C, and any
+    # other target means it regulates on its own sensor.
+    setpoint_entity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,13 +128,19 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
 
     actuators: dict[str, list[Actuator]] = {}
     actuator_devices: set[str] = set()
+    climates = {
+        entry.device_id: entry.entity_id
+        for entry in enabled
+        if entry.domain == "climate" and entry.device_id
+    }
     for entry in enabled:
         kind = _actuator_kind(entry)
         area_id = _area_of(entry, devices) if kind else None
         if kind is None or area_id is None:
             continue
+        setpoint = entry.entity_id if kind == KIND_CLIMATE else climates.get(entry.device_id)
         actuators.setdefault(area_id, []).append(
-            Actuator(entry.entity_id, _display_name(hass, entry), kind)
+            Actuator(entry.entity_id, _display_name(hass, entry), kind, setpoint)
         )
         if entry.device_id:
             actuator_devices.add(entry.device_id)
@@ -297,20 +307,33 @@ class RuntimeData:
 
 @callback
 def actuator_is_open(hass: HomeAssistant, actuator: Actuator) -> bool | None:
-    """Whether a valve is open now; None while its state is unknown."""
+    """Whether a valve is open now.
+
+    None while unknown, and while its thermostat holds a target of its own
+    (neither fully open nor closed): then it is in neither state and needs
+    a command either way.
+    """
+    if actuator.setpoint_entity:
+        state = hass.states.get(actuator.setpoint_entity)
+        if state is None or state.state in ("unknown", "unavailable"):
+            return None
+        if state.state == "off":
+            return False
+        try:
+            target = float(state.attributes.get("temperature"))
+            lowest = float(state.attributes.get("min_temp", 5))
+            highest = float(state.attributes.get("max_temp", 28))
+        except (TypeError, ValueError):
+            return None
+        if target >= highest - 0.5:
+            return True
+        if target <= lowest + 0.5:
+            return False
+        return None
     state = hass.states.get(actuator.entity_id)
     if state is None or state.state in ("unknown", "unavailable"):
         return None
-    if actuator.kind == KIND_SWITCH:
-        return state.state == "on"
-    if state.state == "off":
-        return False
-    target = state.attributes.get("temperature")
-    highest = state.attributes.get("max_temp", 28)
-    try:
-        return float(target) >= float(highest) - 0.5
-    except (TypeError, ValueError):
-        return None
+    return state.state == "on"
 
 
 async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_: bool) -> None:

@@ -161,7 +161,8 @@ Every paired node appears through MQTT discovery, grouped under the base:
 - thermostat: climate entity with current and target temperature, writable
   setpoint, status, battery, battery-saver, mechanical-fault and inferred
   valve-position diagnostics
-  and a *Heating valve* switch (on = 30 °C target, off = 5 °C) to use the
+  and a *Heating valve* switch (on = 30 °C target, off = 5 °C; unknown while
+  the thermostat holds any other target, set by hand) to use the
   thermostat as the heater of a Generic thermostat helper that regulates by
   a room sensor
 - climate sensor (`cl01`): temperature and humidity, battery

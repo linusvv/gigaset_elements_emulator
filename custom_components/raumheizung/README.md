@@ -19,7 +19,13 @@ Per room it creates:
 Valves it knows:
 
 - Gigaset thermostats (`ts01`) through the *Heating valve* switch of the
-  Gigaset elements local gateway 1.0.73+ (on = 30 °C target, off = 5 °C).
+  Gigaset elements local gateway 1.0.73+ (on = 30 °C target, off = 5 °C;
+  a Gigaset thermostat has no real off).
+
+Where a valve is comes from its thermostat's target: the highest is open,
+the lowest (or off) closed, anything else (set by hand on the device) is
+neither, and the valve gets the zone's command. A valve that drifts from
+what its zone wants is put back, at most every 15 minutes.
 - FRITZ!DECT thermostats (`fritzbox` integration): open = highest target,
   close = off. Not tested on hardware yet.
 

@@ -234,3 +234,44 @@ async def test_rooms_join_a_heating_zone(hass: HomeAssistant) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(_entity(hass, "select", f"zone_{kitchen.id}")).state == "Zu Wohnzimmer"
+
+
+async def test_thermostat_set_by_hand_is_closed(hass: HomeAssistant) -> None:
+    """A Gigaset thermostat at 21 °C is not closed: the zone sends its 5 °C."""
+    from homeassistant.helpers import device_registry as dr
+
+    area = ar.async_get(hass).async_create("Flur")
+    entities = er.async_get(hass)
+    source = MockConfigEntry(domain="mqtt")
+    source.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=source.entry_id, identifiers={("mqtt", "gigaset_ts01_02ebab4c10")}
+    )
+    dr.async_get(hass).async_update_device(device.id, area_id=area.id)
+    for domain, unique_id, object_id in (
+        ("switch", "gigaset_ts01_02ebab4c10_heating_valve", "flur_heating_valve"),
+        ("climate", "gigaset_ts01_02ebab4c10_climate", "flur_thermostat"),
+    ):
+        entities.async_get_or_create(
+            domain, "mqtt", unique_id, suggested_object_id=object_id, device_id=device.id
+        )
+    climate_attrs = {"min_temp": 5, "max_temp": 30, "temperature": 21}
+    hass.states.async_set("climate.flur_thermostat", "heat", climate_attrs)
+    hass.states.async_set("switch.flur_heating_valve", "unknown")
+    await _setup(hass)
+    turn_off = async_mock_service(hass, "switch", "turn_off")
+
+    valves = _entity(hass, "switch", f"{area.id}_valves")
+    entity = hass.data["entity_components"]["switch"].get_entity(valves)
+    assert hass.states.get(valves).attributes["actuators"][0]["open"] is None
+    await entity.async_turn_off()
+    await hass.async_block_till_done()
+    assert [call.data["entity_id"] for call in turn_off] == ["switch.flur_heating_valve"]
+
+    # Closed now; set back to 21 °C by hand at once: not sent again so soon.
+    hass.states.async_set("climate.flur_thermostat", "heat", {**climate_attrs, "temperature": 5})
+    await hass.async_block_till_done()
+    hass.states.async_set("climate.flur_thermostat", "heat", climate_attrs)
+    await hass.async_block_till_done()
+    assert len(turn_off) == 1
+    assert hass.states.get(valves).attributes["actuators"][0]["open"] is None

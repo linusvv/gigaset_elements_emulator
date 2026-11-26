@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
@@ -9,9 +10,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import ROLE_ACTUATOR, ROLE_AUTO_TPI, ROLE_SOURCE, ROLE_VALVES, VTHERM_DOMAIN
+from .const import RECHECK_SECONDS, ROLE_ACTUATOR, ROLE_AUTO_TPI, ROLE_SOURCE, ROLE_VALVES, VTHERM_DOMAIN
 from .model import (
     Actuator,
     Room,
@@ -50,12 +52,28 @@ class Valves(RoomEntity, SwitchEntity, RestoreEntity):
     def __init__(self, room: Room, settings: Settings) -> None:
         super().__init__(room, settings, "valves")
         self._attr_is_on = False
+        # monotonic time of the last command per valve
+        self._commanded: dict[str, float] = {}
 
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
         if last is not None:
             self._attr_is_on = last.state == "on"
         self.follow_settings()
+        watched = {
+            item.setpoint_entity or item.entity_id for item in self.room.actuators
+        }
+        if watched:
+            self.async_on_remove(
+                async_track_state_change_event(self.hass, sorted(watched), self._valve_changed)
+            )
+
+    @callback
+    def _valve_changed(self, _event) -> None:
+        # A valve that is not where the zone wants it (set by hand on the
+        # device, or a command lost on the radio) is put back, at most every
+        # RECHECK_SECONDS so a thermostat that refuses is not flooded.
+        self.hass.async_create_task(self._apply(RECHECK_SECONDS))
 
     @callback
     def _settings_changed(self, group: str = "") -> None:
@@ -67,14 +85,20 @@ class Valves(RoomEntity, SwitchEntity, RestoreEntity):
     def _enabled(self, actuator: Actuator) -> bool:
         return self.settings.enabled(self.room.area_id, "actuators", actuator.entity_id, True)
 
-    async def _apply(self) -> None:
+    async def _apply(self, min_interval: float = 0) -> None:
         # Only valves not already where they should be get a command:
         # Versatile Thermostat repeats turn_on/turn_off, and every command
         # wakes a battery thermostat and moves its motor.
+        now = time.monotonic()
         for actuator in self.room.actuators:
             open_ = self._attr_is_on and self._enabled(actuator)
-            if actuator_is_open(self.hass, actuator) != open_:
-                await async_command_actuator(self.hass, actuator, open_)
+            if actuator_is_open(self.hass, actuator) == open_:
+                continue
+            last = self._commanded.get(actuator.entity_id)
+            if min_interval and last is not None and now - last < min_interval:
+                continue
+            self._commanded[actuator.entity_id] = now
+            await async_command_actuator(self.hass, actuator, open_)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self._attr_is_on = True

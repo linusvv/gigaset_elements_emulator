@@ -359,7 +359,7 @@ class HeatingValveTests(unittest.TestCase):
         self.assertEqual(valve["state_topic"], "gigaset/ts01/02ebb2eee0/setpoint")
         self.assertEqual(valve["command_topic"], "gigaset/ts01/02ebb2eee0/valve/set")
         self.assertEqual(
-            valve["value_template"], "{{ 'ON' if value | float(0) >= 25 else 'OFF' }}"
+            valve["value_template"], "{{ 'ON' if value | float(0) >= 25 else ('OFF' if value | float(0) <= 5.5 else 'None') }}"
         )
 
     def _press(self, payload: bytes):

@@ -19,6 +19,10 @@ IGNORED_SOURCE_PLATFORMS = {DOMAIN, "versatile_thermostat"}
 # sensors or valves changed; registries change in bursts.
 LAYOUT_CHECK_DELAY = 10
 
+# A valve found away from where its zone wants it is commanded again at most
+# this often (seconds); a thermostat that keeps refusing is not flooded.
+RECHECK_SECONDS = 900
+
 # extra_state_attributes["role"] of every entity, so dashboards can find them.
 ROLE_TEMPERATURE = "room_temperature"
 ROLE_VALVES = "valves"

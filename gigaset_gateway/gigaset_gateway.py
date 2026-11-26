@@ -497,8 +497,11 @@ THERMOSTAT_SETPOINT_RE = re.compile(r"(?:[0-9]|[12][0-9]|30)(?:\.[0-9]{1,2})?")
 # The "Heating valve" switch of a TS01 drives it as a plain valve for a
 # room thermostat in Home Assistant (Generic thermostat helper): on sets the
 # highest target, so the valve opens fully, off the lowest, so it closes.
-# Anything from this threshold up counts as on.
+# Anything from this threshold up counts as on; off is only the lowest
+# target (the TS01 has no "off"), any other target is neither, so the
+# switch shows unknown and a regulator sends its command.
 TS01_VALVE_ON_THRESHOLD = 25
+TS01_VALVE_OFF_THRESHOLD = 5.5
 TS01_MIN_TEMPERATURE = Decimal("5")
 TS01_MAX_TEMPERATURE = Decimal("30")
 
@@ -2085,7 +2088,8 @@ class MqttBridge:
                 "state_topic": f"{root}/setpoint",
                 "value_template": (
                     "{{ 'ON' if value | float(0) >= "
-                    f"{TS01_VALVE_ON_THRESHOLD} else 'OFF' }}}}"
+                    f"{TS01_VALVE_ON_THRESHOLD} else ('OFF' if value | float(0) <= "
+                    f"{TS01_VALVE_OFF_THRESHOLD} else 'None') }}}}"
                 ),
                 "command_topic": f"{root}/valve/set",
                 "payload_on": "ON",

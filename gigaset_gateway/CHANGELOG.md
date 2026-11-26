@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.75
+
+- The *Heating valve* switch is *off* only at the lowest target (5 °C; the
+  thermostat has no real off). Any other target, for example 21 °C set on
+  the device, shows *unknown* instead of *off*, so a regulator no longer
+  takes such a thermostat for closed and sends its 5 °C.
+
 ## 1.0.74
 
 - A *Heating valve* command for a thermostat whose target is already there
