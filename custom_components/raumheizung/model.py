@@ -216,6 +216,24 @@ class RuntimeData:
     rooms: list[Room]
 
 
+@callback
+def actuator_is_open(hass: HomeAssistant, actuator: Actuator) -> bool | None:
+    """Whether a valve is open now; None while its state is unknown."""
+    state = hass.states.get(actuator.entity_id)
+    if state is None or state.state in ("unknown", "unavailable"):
+        return None
+    if actuator.kind == KIND_SWITCH:
+        return state.state == "on"
+    if state.state == "off":
+        return False
+    target = state.attributes.get("temperature")
+    highest = state.attributes.get("max_temp", 28)
+    try:
+        return float(target) >= float(highest) - 0.5
+    except (TypeError, ValueError):
+        return None
+
+
 async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_: bool) -> None:
     """Open or close one valve."""
     if actuator.kind == KIND_SWITCH:
@@ -331,6 +349,7 @@ __all__ = [
     "Settings",
     "Source",
     "VTHERM_DOMAIN",
+    "actuator_is_open",
     "async_command_actuator",
     "discover_rooms",
     "find_regulator",

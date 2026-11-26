@@ -18,6 +18,7 @@ from .model import (
     RoomEntity,
     Settings,
     Source,
+    actuator_is_open,
     async_command_actuator,
     signal_settings,
 )
@@ -67,10 +68,13 @@ class Valves(RoomEntity, SwitchEntity, RestoreEntity):
         return self.settings.enabled(self.room.area_id, "actuators", actuator.entity_id, True)
 
     async def _apply(self) -> None:
+        # Only valves not already where they should be get a command:
+        # Versatile Thermostat repeats turn_on/turn_off, and every command
+        # wakes a battery thermostat and moves its motor.
         for actuator in self.room.actuators:
-            await async_command_actuator(
-                self.hass, actuator, self._attr_is_on and self._enabled(actuator)
-            )
+            open_ = self._attr_is_on and self._enabled(actuator)
+            if actuator_is_open(self.hass, actuator) != open_:
+                await async_command_actuator(self.hass, actuator, open_)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self._attr_is_on = True
@@ -87,7 +91,12 @@ class Valves(RoomEntity, SwitchEntity, RestoreEntity):
         return {
             **super().extra_state_attributes,
             "actuators": [
-                {"entity_id": item.entity_id, "name": item.name, "used": self._enabled(item)}
+                {
+                    "entity_id": item.entity_id,
+                    "name": item.name,
+                    "used": self._enabled(item),
+                    "open": actuator_is_open(self.hass, item),
+                }
                 for item in self.room.actuators
             ],
         }
