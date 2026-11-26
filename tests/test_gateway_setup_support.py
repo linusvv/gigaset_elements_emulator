@@ -139,6 +139,16 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(last_value(mqtt, f"gigaset/base/{BASE}/pairing"), "OFF")
         self.assertIn(f"homeassistant/sensor/gigaset_base_{BASE}_last_paired/config", found)
 
+    def test_alarm_seeded_off_outside_away(self) -> None:
+        mqtt = bridge()
+        mqtt.announce_base(BASE, "home")
+        self.assertEqual(last_value(mqtt, f"gigaset/base/{BASE}/alarm"), "OFF")
+
+    def test_alarm_not_seeded_in_away(self) -> None:
+        mqtt = bridge()
+        mqtt.announce_base(BASE, "away")
+        self.assertIsNone(last_value(mqtt, f"gigaset/base/{BASE}/alarm"))
+
     def test_pairing_state_is_seeded_once(self) -> None:
         mqtt = bridge()
         mqtt.announce_base(BASE, "home")
@@ -174,6 +184,66 @@ class SirenPatternTests(unittest.TestCase):
         for name in list(gateway.SIREN_PATTERNS) + list(gateway.SIREN_PATTERN_ALIASES):
             self.assertIn(f"pattern_{name}", gateway.CONTROL_ACTIONS)
             self.assertIn(f"pattern_{name}", gateway.CONTROL_ACTIONS_NEEDING_DEVICE)
+
+
+class PlugCommandTopicTests(unittest.TestCase):
+    def _send(self, payload: bytes):
+        calls = []
+        mqtt = bridge(lambda *args: calls.append(args))
+        mqtt._on_message(
+            None,
+            None,
+            SimpleNamespace(
+                topic="gigaset/sp01/02d5244cbe/command", payload=payload, retain=False
+            ),
+        )
+        return mqtt, calls
+
+    def test_forget_button_on_plug_is_not_a_switch_command(self) -> None:
+        mqtt, calls = self._send(b"forget")
+        self.assertEqual(calls, [("forget", "sp01", "02d5244cbe", "")])
+        self.assertIsNone(last_value(mqtt, "gigaset/sp01/02d5244cbe/state"))
+
+    def test_on_payload_still_switches(self) -> None:
+        _mqtt, calls = self._send(b"on")
+        self.assertEqual(calls[0][0], "plug_on")
+
+
+class PairingWindowTests(unittest.TestCase):
+    def test_window(self) -> None:
+        import time
+
+        fake = SimpleNamespace(pairing_until={})
+        self.assertFalse(gateway.Gateway.pairing_open(fake, BASE))
+        fake.pairing_until[BASE] = time.time() + 60
+        self.assertTrue(gateway.Gateway.pairing_open(fake, BASE))
+        self.assertFalse(gateway.Gateway.pairing_open(fake, "other"))
+        fake.pairing_until = {"": time.time() + 60}
+        self.assertTrue(gateway.Gateway.pairing_open(fake, BASE))
+        fake.pairing_until = {BASE: time.time() - 1}
+        self.assertFalse(gateway.Gateway.pairing_open(fake, BASE))
+
+
+class CleanupForgetTests(unittest.TestCase):
+    def test_cleanup_forgets_only_listed_devices(self) -> None:
+        import threading
+
+        forgotten = []
+        fake = SimpleNamespace(
+            lock=threading.Lock(),
+            state={"cl01/0355533e07": {}, "ts01/02ebb58d20": {}, "sp01/02d5244cbe": {}},
+            _forget_device=lambda t, i: forgotten.append((t, i)),
+        )
+        gateway.Gateway._forget_cleaned_devices(fake, "02ebb58d20;02d5244cbe;0000000000")
+        self.assertEqual(
+            sorted(forgotten), [("sp01", "02d5244cbe"), ("ts01", "02ebb58d20")]
+        )
+
+
+class ModelNameTests(unittest.TestCase):
+    def test_legacy_types_have_names(self) -> None:
+        self.assertEqual(gateway.DEVICE_NAMES["sd01"], "Gigaset Smoke detector")
+        self.assertEqual(gateway.DEVICE_NAMES["ps01"], "Gigaset Motion detector")
 
 
 if __name__ == "__main__":

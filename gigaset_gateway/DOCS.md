@@ -221,6 +221,11 @@ semicolon-separated list of device ids, e.g.
 `{ "id": "cleanup-01", "action": "endnodes_cleanup", "base": "192_0_2_50", "command": "027c3e0674;031c01eb41" }`.
 There is no button for it because the target list is different every time
 it is needed; see [RECOVERY.md](../../docs/RECOVERY.md) for when this comes up.
+The listed devices are removed from Home Assistant at the same time, because
+the base never confirms entries that are not in its real DECT table.
+
+`forget` works in this file too and does the same as the *Forget (without
+base)* button: `{ "id": "forget-01", "action": "forget", "device_type": "ts01", "device_id": "02ebb58d20" }`.
 
 `deleteall` wipes a base's entire DECT device table in one request -
 `{ "id": "wipe-01", "action": "deleteall", "base": "192_0_2_50" }`. Unlike

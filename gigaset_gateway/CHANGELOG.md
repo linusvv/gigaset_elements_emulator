@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.70
+
+- A device the gateway has not seen before only counts as "just paired"
+  while a pairing window opened by *Start pairing* is running. Before, a
+  base that reconnected after a while replayed its whole device list, and
+  every replayed device closed the pairing window again (one `pair_stop`
+  each) and showed up as *Last paired device*.
+- Fix: the *Unpair* and *Forget* buttons of a plug (`sp01`/`sp02`) switched
+  the plug off instead. Only on/off payloads on its command topic switch it
+  now.
+- `endnodes_cleanup` also removes the cleaned-up devices from Home
+  Assistant, and `control.json` accepts `forget` requests. One invalid entry
+  in `control.json` no longer blocks the others.
+- The base's *Alarm* entity starts as off instead of unknown unless the
+  alarm mode is `away`.
+- Name `sd01` (smoke detector) and `ps01` (motion detector) devices.
+
 ## 1.0.69
 
 - Add `cl01` climate sensor support: temperature and humidity from its

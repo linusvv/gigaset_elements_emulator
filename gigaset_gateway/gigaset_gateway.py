@@ -36,7 +36,9 @@ DEVICE_MODELS = {
     "ws02": "Window sensor",
     "ds02": "Door sensor",
     "um01": "Universal sensor",
+    "ps01": "Motion detector",
     "ps02": "Motion detector",
+    "sd01": "Smoke detector",
     "bn01": "Button",
     "is01": "Siren",
     "ts01": "Thermostat",
@@ -47,6 +49,9 @@ DEVICE_MODELS = {
 DEVICE_NAMES = {code: f"Gigaset {label}" for code, label in DEVICE_MODELS.items()}
 
 PLUG_TYPES = {"sp01", "sp02"}
+PLUG_SWITCH_PAYLOADS = {
+    "on", "off", "1", "0", "true", "false", "plug_on", "plug_off",
+}
 
 # Typy, ktere hlasi polohu, a jejich slovnik.  "tilt" je sklopene okno; chodi
 # stejne jako open/close az po uspesne kalibraci.  "preopen" hlasi jen uzly
@@ -1337,7 +1342,13 @@ class MqttBridge:
             elif (
                 len(parts) == 4
                 and parts[1] in PLUG_TYPES
-                and parts[3] in {"set", "command"}
+                and (
+                    parts[3] == "set"
+                    # Device buttons (unpair, forget, ...) share the command
+                    # topic; only on/off payloads belong to the switch.
+                    or message.payload.decode("utf-8", "replace").strip().lower()
+                    in PLUG_SWITCH_PAYLOADS
+                )
             ):
                 payload_str = message.payload.decode("utf-8", "replace").strip().lower()
                 action = "plug_on" if payload_str in {"on", "1", "true", "plug_on"} else "plug_off"
@@ -1403,6 +1414,13 @@ class MqttBridge:
             # select v HA skocil zpatky na puvodni hodnotu.
             self.seeded_modes.add(base_key)
             self.publish(f"{self.base_topic}/base/{base_key}/mode", initial_mode)
+            # The alarm state is only reported on change, so without a seed
+            # the binary_sensor stays "unknown" until the first alarm.  Any
+            # mode other than "away" acknowledges a running intrusion (see
+            # publish_base_telemetry), so OFF is certain there; in "away" a
+            # retained ON from before the restart must not be overwritten.
+            if initial_mode != "away":
+                self.publish(f"{self.base_topic}/base/{base_key}/alarm", "OFF")
 
         # Identifikator zakladny z jejiho certifikatu.
         self.publish(f"{self.base_topic}/base/{base_key}/id", identity or base_key)
@@ -2526,6 +2544,13 @@ class Gateway:
         self.mqtt_control_lock = threading.Lock()
         self.mqtt_control_requests: list[dict[str, str]] = []
         self.mqtt_control_counter = 0
+        # Base key -> time the pairing window opened by "pair_start" ends.
+        # A device the gateway has not seen before only counts as freshly
+        # paired inside that window.  Outside it the base is replaying devices
+        # it already knew (for example its whole device list after it could
+        # not reach the gateway for a while), and closing the pairing window
+        # once per replayed device would only flood the command queue.
+        self.pairing_until: dict[str, float] = {}
         self.mqtt = MqttBridge(
             config.get("mqtt", {}),
             self.request_control_action,
@@ -2874,6 +2899,10 @@ class Gateway:
             pairing_base = base_key
             if not pairing_base and len(self.base_keys_seen) == 1:
                 pairing_base = self.base_name(next(iter(self.base_keys_seen)))
+            if action == "pair_start":
+                self.pairing_until[pairing_base] = time.time() + PAIRING_WINDOW_SECONDS
+            else:
+                self.pairing_until.pop(pairing_base, None)
             self.mqtt.set_pairing(pairing_base, action == "pair_start")
         print(
             f"CONTROL MQTT {normalized['id']}: {action} "
@@ -2888,6 +2917,13 @@ class Gateway:
                 f"{self.control_poll_port}/gwctl z její sítě",
                 flush=True,
             )
+
+    def pairing_open(self, base: str) -> bool:
+        """Whether "pair_start" opened a pairing window on this base that is still running."""
+        # "" stands for a pair_start sent before the base key was known.
+        return any(
+            time.time() < self.pairing_until.get(key, 0.0) for key in (base, "")
+        )
 
     def note_control_poll(self, peer: str) -> None:
         """Ohlasit prvni uspesny dotaz gwctl.
@@ -3012,7 +3048,22 @@ class Gateway:
                 continue
             if not str(item.get("id", "")):
                 continue
-            normalized = normalize_control_request(item)
+            if str(item.get("action", "")) == "forget":
+                # Local only, nothing goes to a base - same as the HA button.
+                self.handled_control_ids.add(str(item["id"]))
+                self._forget_device(
+                    str(item.get("device_type", "")), str(item.get("device_id", ""))
+                )
+                self._save_command_state()
+                continue
+            try:
+                normalized = normalize_control_request(item)
+            except ValueError as error:
+                # One bad entry must not block every other request in the file.
+                self.handled_control_ids.add(str(item["id"]))
+                self._save_command_state()
+                print(f"CONTROL odmítnuto: {error}", flush=True)
+                continue
             # Volitelne pole "base" (base_key) rika, ktere zakladne pozadavek
             # patri - potreba jen u akci vazanych na zakladnu, jakmile je jich
             # znamo vic nez jedna. normalize_control_request ho nezna, tak se
@@ -3037,6 +3088,22 @@ class Gateway:
         for request in fresh:
             self.handled_control_ids.add(request["id"])
         self._save_command_state()
+        for request in fresh:
+            if request["action"] == "endnodes_cleanup":
+                self._forget_cleaned_devices(request["command"])
+
+    def _forget_cleaned_devices(self, ids: str) -> None:
+        """Drop devices from HA whose entries "endnodes_cleanup" removes from the base.
+
+        Those entries are usually not in the base's real DECT table, so no
+        "deleted" confirmation will ever arrive for them.
+        """
+        wanted = set(ids.split(";")) - {""}
+        with self.lock:
+            keys = [key for key in self.state if key.split("/", 1)[-1] in wanted]
+        for key in keys:
+            device_type, device_id = key.split("/", 1)
+            self._forget_device(device_type, device_id)
 
     def _refresh_event_commands(self) -> None:
         if self.command_queue_path is None or not self.command_queue_path.exists():
@@ -3317,7 +3384,9 @@ class Gateway:
         if device_base_changed:
             self._save_command_state()
         self.mqtt.publish_event(event, base)
-        if newly_paired:
+        if newly_paired and not self.pairing_open(base):
+            print(f"NOVÉ ZAŘÍZENÍ {key} od {base} (mimo párovací okno)", flush=True)
+        elif newly_paired:
             # Parovaci okno na zakladne zustava otevrene, dokud nedorazi
             # "regoff" (viz PAIR_TIMER v gwctl) - opakovane "Parovani zapnout"
             # behem jiz otevreneho okna ale spolehlive nesparuje dalsi uzel
