@@ -379,6 +379,20 @@ class HeatingValveTests(unittest.TestCase):
         _mqtt, calls = self._press(b"OFF")
         self.assertEqual(calls[0][4], "5")
 
+    def test_repeated_valve_command_is_not_resent(self) -> None:
+        calls = []
+        mqtt = bridge(lambda *args: calls.append(args))
+        message = SimpleNamespace(
+            topic="gigaset/ts01/02ebb2eee0/valve/set", payload=b"ON", retain=False
+        )
+        mqtt._on_message(None, None, message)
+        mqtt._on_message(None, None, message)
+        self.assertEqual(len(calls), 1)
+        mqtt._on_message(
+            None, None, SimpleNamespace(topic=message.topic, payload=b"OFF", retain=False)
+        )
+        self.assertEqual(len(calls), 2)
+
 
 class ActivityLabelTests(unittest.TestCase):
     def test_every_control_action_has_a_german_label(self) -> None:

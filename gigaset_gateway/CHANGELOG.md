@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.74
+
+- A *Heating valve* command for a thermostat whose target is already there
+  is no longer sent. A regulator with a keep-alive (for example Versatile
+  Thermostat's switch interval) repeated it every minute for every
+  thermostat, which drained batteries and kept the base's radio so busy
+  that pairing new devices failed.
+
 ## 1.0.73
 
 - New *Heating valve* switch on every thermostat (`ts01`): on sets the

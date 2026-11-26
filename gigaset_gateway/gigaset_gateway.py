@@ -1325,6 +1325,9 @@ class MqttBridge:
         # Bases whose pairing state has been reset to OFF since start-up.
         self.seeded_pairing: set[str] = set()
         self.replaying = False
+        # Last published TS01 target per setpoint topic, so a repeated
+        # "Heating valve" command for a valve already there is not resent.
+        self.ts01_setpoints: dict[str, str] = {}
         # German activity log for the dashboard, newest first.  Shared by all
         # bases: with a single base (the usual case) that is exactly its log.
         self.activity_lock = threading.Lock()
@@ -1422,6 +1425,19 @@ class MqttBridge:
                         if command.strip().upper() == "ON"
                         else TS01_MIN_TEMPERATURE
                     )
+                    # Regulators repeat on/off (keep-alive); every command
+                    # wakes the thermostat and keeps the base's radio busy.
+                    current = self.ts01_setpoints.get(message.topic.rsplit("/", 2)[0] + "/setpoint")
+                    try:
+                        same = current is not None and Decimal(current) == Decimal(command)
+                    except InvalidOperation:
+                        same = False
+                    if same:
+                        print(
+                            f"CONTROL VENTIL ts01 {parts[2]} už je na {command}, neposílám",
+                            flush=True,
+                        )
+                        return
                 request = normalize_control_request(
                     {
                         "id": "mqtt-preview",
@@ -1714,6 +1730,8 @@ class MqttBridge:
             # udalosti ne - jinak by se v HA spustil pohyb a stisky tlacitek
             # ze stare historie.
             return
+        if topic.endswith("/setpoint") and "/ts01/" in topic:
+            self.ts01_setpoints[topic] = payload
         self.client.publish(topic, payload, retain=retain)
 
     def announce_known(self, events: list[dict[str, Any]], base: str) -> None:
