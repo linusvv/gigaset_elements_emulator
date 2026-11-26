@@ -1,0 +1,101 @@
+"""Raumheizung: one heating device per room for Versatile Thermostat.
+
+For every area with a valve (Gigaset thermostat "Heating valve" switch,
+FRITZ!DECT thermostat) the integration creates a device with
+
+- a fused room temperature from the room's temperature sensors (each can be
+  switched on or off, mean / median / min / max),
+- one switch that opens or closes all of the room's valves,
+- the main settings of the Versatile Thermostat that drives that switch
+  (TPI coef_int, Auto-TPI), so all of it can be set from a dashboard.
+
+The Versatile Thermostat itself is created once per room, with the room
+temperature as its sensor and the valves switch as its heater.
+"""
+
+from __future__ import annotations
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
+
+from .const import DOMAIN, LAYOUT_CHECK_DELAY, PLATFORMS
+from .model import RuntimeData, Settings, discover_rooms, layout_signature, unique_ids
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    settings = Settings(hass)
+    await settings.async_load()
+    rooms = discover_rooms(hass)
+    entry.runtime_data = RuntimeData(settings, rooms)
+    _remove_leftovers(hass, entry, rooms)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _watch_layout(hass, entry, layout_signature(rooms))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """A room device may be deleted by hand; it comes back while it has a valve."""
+    return True
+
+
+@callback
+def _remove_leftovers(hass: HomeAssistant, entry: ConfigEntry, rooms: list) -> None:
+    """Drop entities and devices of rooms, sensors and valves that are gone."""
+    entities = er.async_get(hass)
+    wanted = unique_ids(rooms)
+    for item in er.async_entries_for_config_entry(entities, entry.entry_id):
+        if item.unique_id not in wanted:
+            entities.async_remove(item.entity_id)
+    devices = dr.async_get(hass)
+    areas = {room.area_id for room in rooms}
+    for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
+        if not any(ident[0] == DOMAIN and ident[1] in areas for ident in device.identifiers):
+            devices.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+
+
+@callback
+def _watch_layout(hass: HomeAssistant, entry: ConfigEntry, signature: tuple) -> None:
+    """Reload when a room, sensor or valve appears or goes away.
+
+    Registries change when a device gets an area, a sensor is added or a
+    thermostat is paired; the check waits for the burst to settle.
+    """
+    pending = None
+
+    @callback
+    def _check(_now) -> None:
+        nonlocal pending
+        pending = None
+        if layout_signature(discover_rooms(hass)) != signature:
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    @callback
+    def _changed(_event: Event) -> None:
+        nonlocal pending
+        if pending is not None:
+            pending()
+        pending = async_call_later(hass, LAYOUT_CHECK_DELAY, _check)
+
+    for event_type in (
+        er.EVENT_ENTITY_REGISTRY_UPDATED,
+        dr.EVENT_DEVICE_REGISTRY_UPDATED,
+        ar.EVENT_AREA_REGISTRY_UPDATED,
+    ):
+        entry.async_on_unload(hass.bus.async_listen(event_type, _changed))
+
+    @callback
+    def _cancel() -> None:
+        if pending is not None:
+            pending()
+
+    entry.async_on_unload(_cancel)

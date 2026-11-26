@@ -1,0 +1,176 @@
+"""Tests of the Raumheizung integration against a real Home Assistant core.
+
+Run with pytest-homeassistant-custom-component (see tests_ha/README.md);
+these need Home Assistant installed, unlike the gateway tests in tests/.
+"""
+
+from __future__ import annotations
+
+import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_mock_service,
+)
+
+DOMAIN = "raumheizung"
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    yield
+
+
+async def _room(hass: HomeAssistant) -> str:
+    area = ar.async_get(hass).async_create("Wohnzimmer")
+    entities = er.async_get(hass)
+
+    def add(domain, platform, unique_id, object_id, device_class=None):
+        entry = entities.async_get_or_create(
+            domain,
+            platform,
+            unique_id,
+            suggested_object_id=object_id,
+            original_device_class=device_class,
+        )
+        entities.async_update_entity(entry.entity_id, area_id=area.id)
+        return entry.entity_id
+
+    add("switch", "mqtt", "gigaset_ts01_02ebb2eee0_heating_valve", "kachelofen_heating_valve")
+    add("sensor", "mqtt", "gigaset_cl01_1_temperature", "klima_temperature", "temperature")
+    add("sensor", "fritzbox", "fritz_440_temperature", "fritz_temperature", "temperature")
+    add("sensor", "mqtt", "gigaset_cl01_1_humidity", "klima_humidity", "humidity")
+    hass.states.async_set("sensor.klima_temperature", "21.0", {"device_class": "temperature"})
+    hass.states.async_set("sensor.fritz_temperature", "23.0", {"device_class": "temperature"})
+    hass.states.async_set("switch.kachelofen_heating_valve", "off")
+    return area.id
+
+
+async def _setup(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, title="Raumheizung", data={}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+def _entity(hass: HomeAssistant, domain: str, unique_id: str) -> str:
+    entity_id = er.async_get(hass).async_get_entity_id(domain, DOMAIN, unique_id)
+    assert entity_id, unique_id
+    return entity_id
+
+
+async def test_fused_temperature_and_choices(hass: HomeAssistant) -> None:
+    area_id = await _room(hass)
+    await _setup(hass)
+
+    temperature = _entity(hass, "sensor", f"{area_id}_temperature")
+    assert float(hass.states.get(temperature).state) == 22.0
+    assert hass.states.get(temperature).attributes["sources_used"] == 2
+
+    # Leave the FRITZ! sensor out: only the climate sensor counts.
+    fritz_choice = _entity(hass, "switch", f"{area_id}_source_sensor.fritz_temperature")
+    await hass.services.async_call("switch", "turn_off", {"entity_id": fritz_choice}, blocking=True)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(temperature).state) == 21.0
+
+    # A new reading is picked up at once.
+    hass.states.async_set("sensor.klima_temperature", "20.5", {"device_class": "temperature"})
+    await hass.async_block_till_done()
+    assert float(hass.states.get(temperature).state) == 20.5
+
+    # Back on, maximum of both.
+    await hass.services.async_call("switch", "turn_on", {"entity_id": fritz_choice}, blocking=True)
+    method = _entity(hass, "select", f"{area_id}_method")
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": method, "option": "Maximum"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert float(hass.states.get(temperature).state) == 23.0
+
+    # Humidity is not a room temperature source.
+    assert er.async_get(hass).async_get_entity_id(
+        "switch", DOMAIN, f"{area_id}_source_sensor.klima_humidity"
+    ) is None
+
+
+async def test_valves_switch_drives_the_room_valves(hass: HomeAssistant) -> None:
+    area_id = await _room(hass)
+    turn_on = async_mock_service(hass, "switch", "turn_on")
+    turn_off = async_mock_service(hass, "switch", "turn_off")
+    await _setup(hass)
+
+    valves = _entity(hass, "switch", f"{area_id}_valves")
+    # The mocked switch services replace the real ones, so call the entity
+    # through its platform instead of the service.
+    entity = hass.data["entity_components"]["switch"].get_entity(valves)
+    await entity.async_turn_on()
+    await hass.async_block_till_done()
+    assert [call.data["entity_id"] for call in turn_on] == ["switch.kachelofen_heating_valve"]
+    assert hass.states.get(valves).state == "on"
+
+    # A valve taken out of the room is closed.
+    choice = hass.data["entity_components"]["switch"].get_entity(
+        _entity(hass, "switch", f"{area_id}_actuator_switch.kachelofen_heating_valve")
+    )
+    await choice.async_turn_off()
+    await hass.async_block_till_done()
+    assert [call.data["entity_id"] for call in turn_off] == ["switch.kachelofen_heating_valve"]
+
+
+async def test_regulator_settings(hass: HomeAssistant) -> None:
+    area_id = await _room(hass)
+    set_tpi = async_mock_service(hass, "versatile_thermostat", "set_tpi_parameters")
+    set_auto = async_mock_service(hass, "versatile_thermostat", "set_auto_tpi_mode")
+    await _setup(hass)
+
+    regulator = _entity(hass, "sensor", f"{area_id}_regulator")
+    coef = _entity(hass, "number", f"{area_id}_coef_int")
+    auto = _entity(hass, "switch", f"{area_id}_auto_tpi")
+    assert hass.states.get(regulator).state == "missing"
+    assert hass.states.get(coef).state == "unavailable"
+
+    valves = _entity(hass, "switch", f"{area_id}_valves")
+    hass.states.async_set(
+        "climate.wohnbereich",
+        "heat",
+        {
+            "vtherm_over_switch": {"underlying_entities": [valves], "tpi_coef_int": 0.3},
+            "specific_states": {"auto_tpi_state": "off"},
+        },
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(regulator).state == "climate.wohnbereich"
+    assert float(hass.states.get(coef).state) == 0.3
+    assert hass.states.get(auto).state == "off"
+
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": coef, "value": 0.25}, blocking=True
+    )
+    assert set_tpi[0].data == {"entity_id": "climate.wohnbereich", "tpi_coef_int": 0.25}
+
+    await hass.services.async_call("switch", "turn_on", {"entity_id": auto}, blocking=True)
+    assert set_auto[0].data["auto_tpi_mode"] is True
+    assert set_auto[0].data["reinitialise"] is False
+
+
+async def test_new_valve_creates_room(hass: HomeAssistant, freezer) -> None:
+    await _setup(hass)
+    assert not er.async_entries_for_config_entry(
+        er.async_get(hass), hass.config_entries.async_entries(DOMAIN)[0].entry_id
+    )
+    area_id = await _room(hass)
+    freezer.tick(30)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{area_id}_temperature")
+
+
+async def test_single_instance_flow(hass: HomeAssistant) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["type"] == "form"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] == "create_entry"

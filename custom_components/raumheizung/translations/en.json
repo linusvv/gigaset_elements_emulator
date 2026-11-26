@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Room heating",
+        "description": "Creates a device for every area with a heating valve (Gigaset thermostat with gateway 1.0.73+, FRITZ!DECT thermostat): a fused room temperature and a valves switch for Versatile Thermostat."
+      }
+    },
+    "abort": {
+      "already_configured": "Room heating is already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "room_temperature": {
+        "name": "Room temperature"
+      },
+      "regulator": {
+        "name": "Regulator"
+      }
+    },
+    "switch": {
+      "valves": {
+        "name": "Heating valves"
+      },
+      "auto_tpi": {
+        "name": "Auto-TPI"
+      }
+    },
+    "select": {
+      "fusion_method": {
+        "name": "Combine sensors"
+      }
+    },
+    "number": {
+      "coef_int": {
+        "name": "Control strength (coef_int)"
+      }
+    }
+  }
+}

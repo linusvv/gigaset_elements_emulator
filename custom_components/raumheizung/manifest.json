@@ -1,0 +1,14 @@
+{
+  "domain": "raumheizung",
+  "name": "Raumheizung",
+  "after_dependencies": ["mqtt", "fritzbox", "versatile_thermostat"],
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/linusvv/gigaset_elements_emulator/blob/main/custom_components/raumheizung/README.md",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/linusvv/gigaset_elements_emulator/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

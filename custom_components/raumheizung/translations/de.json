@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Raumheizung",
+        "description": "Legt für jeden Bereich mit einem Heizventil (Gigaset-Thermostat ab Gateway 1.0.73, FRITZ!DECT-Thermostat) ein Gerät mit fusionierter Raumtemperatur und einem Ventil-Schalter für Versatile Thermostat an."
+      }
+    },
+    "abort": {
+      "already_configured": "Raumheizung ist bereits eingerichtet."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "room_temperature": {
+        "name": "Raumtemperatur"
+      },
+      "regulator": {
+        "name": "Regler"
+      }
+    },
+    "switch": {
+      "valves": {
+        "name": "Heizventile"
+      },
+      "auto_tpi": {
+        "name": "Auto-TPI"
+      }
+    },
+    "select": {
+      "fusion_method": {
+        "name": "Sensoren kombinieren"
+      }
+    },
+    "number": {
+      "coef_int": {
+        "name": "Regelstärke (coef_int)"
+      }
+    }
+  }
+}
