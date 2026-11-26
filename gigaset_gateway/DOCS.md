@@ -156,14 +156,24 @@ Every paired node appears through MQTT discovery, grouped under the base:
   pressure, battery
 - motion: motion sensor with a configurable off delay
 - button: device triggers and an `event` entity
-- siren: on/off plus a sound pattern selector
+- siren: on/off plus a sound pattern selector (`off`, `doorbell`, `alarm`,
+  `test`, `reminder`)
 - thermostat: climate entity with current and target temperature, writable
   setpoint, status, battery, battery-saver, mechanical-fault and inferred
   valve-position diagnostics
-- base: identifier, address, alarm state and an alarm mode selector
+- climate sensor (`cl01`): temperature and humidity, battery
+- plug (`sp01`, plug 2.0 `sp02`): switch
+- base: identifier, address, alarm state, alarm mode selector, a *Pairing*
+  binary sensor that is on while the pairing window is open, and *Last
+  paired device* with the type and id of the newest node as attributes
 - buttons for pairing, unpairing, forgetting, listing nodes and (re)calibration
 
-**Pairing several sensors:** press "Parovani zapnout" once per sensor, not
+Devices are named after their type (for example *Gigaset Window sensor
+025bcab723*). The device model is the readable type, the model id is the raw
+type code (`ws02`, `cl01`, ...), so dashboards and automations can filter on
+it. Renaming a device or assigning it to an area in Home Assistant is kept.
+
+**Pairing several sensors:** press "Start pairing" once per sensor, not
 once for the whole batch. The add-on closes the pairing window itself as
 soon as the new node's first event arrives, because leaving it open and
 pairing a second node into the same window does not reliably work on this
@@ -236,7 +246,7 @@ the position - never automatically on a timer, since that could capture
 whatever position it happened to be in while still being handled or placed.
 To force a recalibration:
 
-1. Press *Zrušit kalibraci* (`cal_reset`).
+1. Press *Reset calibration* (`cal_reset`).
 2. Put the window in the position that should mean *closed*.
 3. Press the button on the sensor itself. This both wakes it and confirms the
    position is correct now - the bundled library sends `cal` in response, and
@@ -244,14 +254,14 @@ To force a recalibration:
 
 The universal sensor `um01` ships as a *umos* sensor and calibrates in two
 steps that only the original cloud used to drive. Neither step is triggered
-by *Zrušit kalibraci* the way a window sensor's is:
+by *Reset calibration* the way a window sensor's is:
 
 1. Put the sensor in the position that should mean *closed*.
-2. Press *Kalibrace 1 - zavřeno* (`calibrate_step1`). This sends `cfgclose`,
+2. Press *Calibration 1 - closed* (`calibrate_step1`). This sends `cfgclose`,
    which restarts the sensor; on the next boot it captures the current
    position on its own, without waiting for a further command.
 3. Move the sensor to the position that should mean *open*.
-4. Press *Kalibrace 2 - otevřeno* (`calibrate_step2`, `cal2`).
+4. Press *Calibration 2 - open* (`calibrate_step2`, `cal2`).
 
 `UM01_FIRMWARE.md` in the repository has the full explanation, including why
 guessing `cal` (what a window sensor uses) never works here.

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.69
+
+- Add `cl01` climate sensor support: temperature and humidity from its
+  `state` message, cleaned up on Unpair/Forget like every other entity.
+- Rename every Home Assistant entity and device from Czech to English
+  ("Start pairing", "Unpair", "Reset calibration", `Gigaset Window sensor
+  <id>`, `Gigaset base station <key>` ...). Entity ids are unchanged, and
+  names set by hand in Home Assistant are kept.
+- Publish the readable device type as `model` and the type code as
+  `model_id`.
+- Add a *Pairing* binary sensor per base (on while the pairing window is
+  open, falls back to off after 600 s) and a *Last paired device* sensor, for
+  setup dashboards.
+- Siren pattern options are now `off`, `doorbell`, `alarm`, `test` and
+  `reminder`; the old Czech option names are still accepted as commands.
+- Unpair/Forget now also clear the `forget` button and the pressure entity.
+
 ## 1.0.62
 
 - Retain a validated TS01 target in MQTT immediately after its Home Assistant

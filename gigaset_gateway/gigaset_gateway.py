@@ -29,18 +29,22 @@ BASE_IDENTITY_RE = re.compile(r"^[0-9a-f]{16,64}$")
 # prikaz NEEXISTUJE, je jen soucasti nazvu udalosti cal1req/cal1done.
 SAFE_ENDNODE_COMMANDS = {"cal", "cal2", "recal", "verreq", "on", "off"}
 
-# Popisky typu zarizeni pro Home Assistant.
-DEVICE_NAMES = {
-    "ws02": "Gigaset okenni senzor",
-    "ds02": "Gigaset dvernni senzor",
-    "um01": "Gigaset univerzalni senzor",
-    "ps02": "Gigaset detektor pohybu",
-    "bn01": "Gigaset tlacitko",
-    "is01": "Gigaset sirena",
-    "ts01": "Gigaset termostat",
-    "sp01": "Gigaset zasuvka",
-    "sp02": "Gigaset zasuvka",
+# Device type labels for Home Assistant.  The label becomes the default device
+# name and the device "model"; the raw type code is kept as "model_id", so
+# dashboards and automations can filter on a stable value.
+DEVICE_MODELS = {
+    "ws02": "Window sensor",
+    "ds02": "Door sensor",
+    "um01": "Universal sensor",
+    "ps02": "Motion detector",
+    "bn01": "Button",
+    "is01": "Siren",
+    "ts01": "Thermostat",
+    "cl01": "Climate sensor",
+    "sp01": "Plug",
+    "sp02": "Plug 2.0",
 }
+DEVICE_NAMES = {code: f"Gigaset {label}" for code, label in DEVICE_MODELS.items()}
 
 PLUG_TYPES = {"sp01", "sp02"}
 
@@ -89,13 +93,21 @@ PRESSURE_SINK = "press"
 #
 # Vzory umi jen uzel s firmware >= 00250000 (prvnich 8 znaku "ver"); starsi
 # kus na "pattern=" nereaguje a zustane ticho.
-SIREN_PATTERN_OFF = "vypnuto"
+SIREN_PATTERN_OFF = "off"
 SIREN_PATTERNS = {
     SIREN_PATTERN_OFF: "patternoff",
-    "zvonek": "pattern=1s,4d1d5d",
-    "poplach": "pattern=2h,2D2d",
+    "doorbell": "pattern=1s,4d1d5d",
+    "alarm": "pattern=2h,2D2d",
     "test": "pattern=3s,3S",
-    "pripominka": "pattern=9s,4C2s",
+    "reminder": "pattern=9s,4C2s",
+}
+# Option names used before 1.0.69.  Still accepted as commands so automations
+# written against the old select options keep working.
+SIREN_PATTERN_ALIASES = {
+    "vypnuto": SIREN_PATTERN_OFF,
+    "zvonek": "doorbell",
+    "poplach": "alarm",
+    "pripominka": "reminder",
 }
 SIREN_PATTERN_MIN_VERSION = "00250000"
 
@@ -120,6 +132,8 @@ DISCOVERY_SUFFIXES = (
     ("sensor", "_position"),
     ("sensor", "_calibration"),
     ("sensor", "_temperature"),
+    ("sensor", "_humidity"),
+    ("sensor", "_pressure"),
     ("sensor", "_ver"),
     ("sensor", "_hwver"),
     ("sensor", "_event"),
@@ -134,6 +148,7 @@ DISCOVERY_SUFFIXES = (
     ("siren", "_siren"),
     ("select", "_pattern"),
     ("button", "_unpair"),
+    ("button", "_forget"),
     ("button", "_calibrate"),
     ("button", "_calibrate_step1"),
     ("button", "_calibrate_step2"),
@@ -150,14 +165,21 @@ BASE_DISCOVERY_SUFFIXES = (
     ("sensor", "_id"),
     ("sensor", "_ip"),
     ("sensor", "_uptime"),
+    ("sensor", "_last_paired"),
     ("binary_sensor", "_alarm"),
+    ("binary_sensor", "_pairing"),
     ("select", "_mode"),
     ("button", "_pair_start"),
     ("button", "_pair_stop"),
     ("button", "_reglist"),
     ("button", "_alarm_ack"),
 )
-BASE_STATE_TOPICS = ("id", "ip", "uptime", "mode", "alarm")
+BASE_STATE_TOPICS = ("id", "ip", "uptime", "mode", "alarm", "pairing", "last_paired")
+
+# The base keeps a pairing window open for 600 s (PAIR_TIMER in gwctl).  The
+# pairing binary_sensor falls back to off after the same time, since the base
+# never reports the window closing on its own.
+PAIRING_WINDOW_SECONDS = 600
 
 # Stavova temata jednoho uzlu, take retained.
 STATE_TOPICS = (
@@ -168,6 +190,8 @@ STATE_TOPICS = (
     "tilt",
     "calibration",
     "temperature",
+    "humidity",
+    "pressure",
     "setpoint",
     "mode",
     "thermostat_state",
@@ -194,10 +218,10 @@ ALARM_MODES = {"home", "away", "night", "custom"}
 
 # Tlacitka v Home Assistantu, ktera se vazou na zakladnu jako celek.
 BASE_CONTROLS = (
-    ("alarm_ack", "Zrusit poplach", "mdi:bell-off"),
-    ("pair_start", "Parovani zapnout", "mdi:plus-network"),
-    ("pair_stop", "Parovani vypnout", "mdi:network-off"),
-    ("reglist", "Vypsat zarizeni", "mdi:format-list-bulleted"),
+    ("alarm_ack", "Acknowledge alarm", "mdi:bell-off"),
+    ("pair_start", "Start pairing", "mdi:plus-network"),
+    ("pair_stop", "Stop pairing", "mdi:network-off"),
+    ("reglist", "List devices", "mdi:format-list-bulleted"),
 )
 
 # Tlacitka vazana ke konkretnimu senzoru.  Kalibrace ma smysl jen u typu,
@@ -209,19 +233,19 @@ BASE_CONTROLS = (
 # potvrzeni cekalo navzdy.  "forget" nic neposila zadne zakladne a rovnou
 # smaze mistni evidenci i discovery, viz Gateway._forget_device.
 DEVICE_CONTROLS = (
-    ("unpair", "Odparovat", "mdi:link-off"),
-    ("forget", "Zapomenout i bez základny", "mdi:eraser"),
+    ("unpair", "Unpair", "mdi:link-off"),
+    ("forget", "Forget (without base)", "mdi:eraser"),
 )
 POSITION_CONTROLS = (
-    ("calibrate", "Kalibrovat", "mdi:tune"),
-    ("cal_reset", "Zrusit kalibraci", "mdi:restore"),
+    ("calibrate", "Calibrate", "mdi:tune"),
+    ("cal_reset", "Reset calibration", "mdi:restore"),
 )
 # Univerzalni senzor si kazdou z obou mezi ulozi zvlast, takze musi byt
 # oddelene i tlacitka - mezi kroky uzivatel senzor fyzicky prestavi.
 TWO_STEP_CONTROLS = (
-    ("calibrate_step1", "Kalibrace 1 - zavreno", "mdi:numeric-1-box"),
-    ("calibrate_step2", "Kalibrace 2 - otevreno", "mdi:numeric-2-box"),
-    ("cal_reset", "Zrusit kalibraci", "mdi:restore"),
+    ("calibrate_step1", "Calibration 1 - closed", "mdi:numeric-1-box"),
+    ("calibrate_step2", "Calibration 2 - open", "mdi:numeric-2-box"),
+    ("cal_reset", "Reset calibration", "mdi:restore"),
 )
 
 # The CRE manifest points at /api/v1/bs01/configuration/{libs,rules}/<group>/<file>.lua
@@ -317,6 +341,13 @@ CONTROL_ACTIONS = {
         f"pattern_{name}": ("endnode", lambda _device_id, cmd=command: cmd)
         for name, command in SIREN_PATTERNS.items()
     },
+    **{
+        f"pattern_{alias}": (
+            "endnode",
+            lambda _device_id, cmd=SIREN_PATTERNS[name]: cmd,
+        )
+        for alias, name in SIREN_PATTERN_ALIASES.items()
+    },
     # Zruseni probihajiciho poplachu.  internal_rule_intrusion.on_local_event
     # na nej vola ack_intrusion() -> alarm.intrusion.end -> pravidlo vypne
     # sirenu.  Drivejsi pokus zustal bez odezvy proto, ze se local_event_send
@@ -357,6 +388,7 @@ CONTROL_ACTIONS_NEEDING_DEVICE = {
     "plug_on",
     "plug_off",
     *(f"pattern_{name}" for name in SIREN_PATTERNS),
+    *(f"pattern_{alias}" for alias in SIREN_PATTERN_ALIASES),
 }
 
 # Request ids end up inside a Lua string literal, so keep them boring.
@@ -896,6 +928,57 @@ def pressure_from_payload(payload: str) -> float | None:
         return None
 
 
+def _number(field: str) -> float | None:
+    try:
+        return float(field.strip())
+    except ValueError:
+        return None
+
+
+def cl01_state_from_payload(payload: str) -> dict[str, float] | None:
+    """Temperature and humidity from a climate sensor (cl01) state.
+
+    The stock cl01 library reads the ";"-separated state with temperature in
+    field 2 and relative humidity in field 3 (Lua, 1-based), see
+    cl01.parse_temperature / parse_humidity.  It does not document the scale,
+    so the decoding is defensive and range-checked:
+
+    - temperature: a decimal value is taken as is; an integer is read as
+      tenths of a degree (as um01 sends it), or as hundredths once it is too
+      large to be tenths (|raw| > 850, i.e. above 85 °C).
+    - humidity: a decimal value or an integer up to 100 is a plain percentage;
+      larger integers are tenths (up to 1000) or hundredths (up to 10000).
+    """
+    parts = payload.split(";")
+    if len(parts) < 3:
+        return None
+    result: dict[str, float] = {}
+
+    raw_temperature = _number(parts[1])
+    if raw_temperature is not None:
+        if "." in parts[1]:
+            temperature = raw_temperature
+        elif abs(raw_temperature) <= 850:
+            temperature = raw_temperature / 10
+        else:
+            temperature = raw_temperature / 100
+        if -40 <= temperature <= 85:
+            result["temperature"] = round(temperature, 2)
+
+    raw_humidity = _number(parts[2])
+    if raw_humidity is not None:
+        if "." in parts[2] or raw_humidity <= 100:
+            humidity = raw_humidity
+        elif raw_humidity <= 1000:
+            humidity = raw_humidity / 10
+        else:
+            humidity = raw_humidity / 100
+        if 0 <= humidity <= 100:
+            result["humidity"] = round(humidity, 1)
+
+    return result or None
+
+
 def cloud_event_for_command(command: dict[str, Any]) -> dict[str, Any]:
     """Build an incoming cloud message for the base station."""
     kind = command.get("type")
@@ -1142,6 +1225,8 @@ class MqttBridge:
         self.legacy_ts01_cleared: set[str] = set()
         # Zakladny, kterym uz byl vystaven vychozi rezim alarmu.
         self.seeded_modes: set[str] = set()
+        # Bases whose pairing state has been reset to OFF since start-up.
+        self.seeded_pairing: set[str] = set()
         self.replaying = False
         if not config.get("enabled", False):
             return
@@ -1265,11 +1350,12 @@ class MqttBridge:
                     action = str(json.loads(action).get("state", ""))
                 if action.startswith("pattern_"):
                     # Uzel prehravany vzor nehlasi, jinak by select v HA zustal
-                    # prazdny.
-                    self.publish(
-                        f"{parts[0]}/{parts[1]}/{parts[2]}/pattern",
-                        action[len("pattern_") :],
-                    )
+                    # prazdny.  Old option names are mapped to the current ones
+                    # so the select never shows a value outside its options.
+                    pattern = action[len("pattern_") :]
+                    pattern = SIREN_PATTERN_ALIASES.get(pattern, pattern)
+                    action = f"pattern_{pattern}"
+                    self.publish(f"{parts[0]}/{parts[1]}/{parts[2]}/pattern", pattern)
                 # Tohle tema neni vazane na zakladnu (jen typ/id zarizeni), takze
                 # se cilova zakladna dohleda az podle device_base.
                 self.command_handler(action, parts[1], parts[2], "")
@@ -1354,6 +1440,65 @@ class MqttBridge:
             },
         )
 
+        # Pairing feedback for the setup dashboard.  The window state is only
+        # known to the gateway (it sends regon/regoff), so after a restart it
+        # starts as OFF; off_delay mirrors the base's own 600 s timeout.
+        self._base_sensor(
+            base_key,
+            "pairing",
+            "Pairing",
+            {
+                "icon": "mdi:plus-network",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "off_delay": PAIRING_WINDOW_SECONDS,
+            },
+            component="binary_sensor",
+        )
+        self._base_sensor(
+            base_key,
+            "last_paired",
+            "Last paired device",
+            {
+                "icon": "mdi:new-box",
+                "value_template": "{{ value_json.name }}",
+                "json_attributes_topic": (
+                    f"{self.base_topic}/base/{base_key}/last_paired"
+                ),
+            },
+        )
+        if base_key not in self.seeded_pairing:
+            self.seeded_pairing.add(base_key)
+            self.publish(f"{self.base_topic}/base/{base_key}/pairing", "OFF")
+
+    def set_pairing(self, base_key: str, active: bool) -> None:
+        """Mirror the pairing window of one base in Home Assistant."""
+        if not base_key:
+            return
+        self.publish(
+            f"{self.base_topic}/base/{base_key}/pairing", "ON" if active else "OFF"
+        )
+
+    def note_paired(
+        self, base_key: str, type_code: str, device_id: str, timestamp: int
+    ) -> None:
+        """Remember which device a base paired last, for the setup dashboard."""
+        if not base_key:
+            return
+        self.publish(
+            f"{self.base_topic}/base/{base_key}/last_paired",
+            json.dumps(
+                {
+                    "name": f"{DEVICE_NAMES.get(type_code, type_code)} {device_id}",
+                    "device_type": type_code,
+                    "model": DEVICE_MODELS.get(type_code, type_code),
+                    "device_id": device_id,
+                    "paired_at": timestamp,
+                },
+                separators=(",", ":"),
+            ),
+        )
+
     def _device_controls(
         self, root: str, object_id: str, common: dict[str, Any], type_code: str
     ) -> None:
@@ -1428,7 +1573,8 @@ class MqttBridge:
         payload: dict[str, Any] = {
             "identifiers": [f"gigaset_{type_code}_{device_id}"],
             "manufacturer": "Gigaset",
-            "model": type_code,
+            "model": DEVICE_MODELS.get(type_code, type_code),
+            "model_id": type_code,
             "name": f"{DEVICE_NAMES.get(type_code, type_code)} {device_id}",
         }
         if base:
@@ -1443,8 +1589,9 @@ class MqttBridge:
             "device": {
                 "identifiers": [f"gigaset_base_{base_key_value}"],
                 "manufacturer": "Gigaset",
-                "model": "bs01",
-                "name": f"Gigaset zakladna {base_key_value}",
+                "model": "Base station",
+                "model_id": "bs01",
+                "name": f"Gigaset base station {base_key_value}",
             },
         }
 
@@ -1661,6 +1808,24 @@ class MqttBridge:
                 "unit_of_measurement": "°C",
                 "state_topic": f"{root}/temperature",
                 "unique_id": object_id + "_temperature",
+            },
+        )
+
+    def _humidity(
+        self, root: str, object_id: str, common: dict[str, Any], percent: float
+    ) -> None:
+        self.publish(f"{root}/humidity", f"{percent:.1f}")
+        self.discovery(
+            "sensor",
+            object_id + "_humidity",
+            {
+                **common,
+                "name": "Humidity",
+                "device_class": "humidity",
+                "state_class": "measurement",
+                "unit_of_measurement": "%",
+                "state_topic": f"{root}/humidity",
+                "unique_id": object_id + "_humidity",
             },
         )
 
@@ -2092,6 +2257,18 @@ class MqttBridge:
                 self._ts01_battery_saver(
                     root, object_id, common, battery_saver
                 )
+                return
+
+        # Climate sensor: temperature and humidity in one state message.  It
+        # has to be handled before the generic parser, which would read only
+        # the temperature of a four-field state and drop the humidity.
+        if type_code == "cl01" and sink == "state":
+            climate = cl01_state_from_payload(payload)
+            if climate is not None:
+                if "temperature" in climate:
+                    self._temperature(root, object_id, common, climate["temperature"])
+                if "humidity" in climate:
+                    self._humidity(root, object_id, common, climate["humidity"])
                 return
 
         # Teplotu hlasi jen nektere uzly (um01) a pod stejnymi sinky, pod
@@ -2693,6 +2870,11 @@ class Gateway:
                 return
             normalized["base"] = base_key
             self.mqtt_control_requests.append(normalized)
+        if action in {"pair_start", "pair_stop"}:
+            pairing_base = base_key
+            if not pairing_base and len(self.base_keys_seen) == 1:
+                pairing_base = self.base_name(next(iter(self.base_keys_seen)))
+            self.mqtt.set_pairing(pairing_base, action == "pair_start")
         print(
             f"CONTROL MQTT {normalized['id']}: {action} "
             f"{device_type} {device_id}".rstrip()
@@ -3144,6 +3326,9 @@ class Gateway:
             # prvni udalost od noveho zarizeni objevi - dalsi uzel uz chce
             # vedomy novy "Parovani zapnout".
             print(f"PÁROVÁNÍ {key} spárováno, zavírám okno na {base}", flush=True)
+            self.mqtt.note_paired(
+                base, event["device_type"], event["device_id"], record["received_at"]
+            )
             self.request_control_action("pair_stop", "", "", base)
         # Ohlaseni uzlu (sink/dev) zadny "payload" nema, a prave v nem uzel
         # popisuje sam sebe - bez cele zpravy by to zapadlo.
