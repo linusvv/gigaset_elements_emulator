@@ -259,19 +259,22 @@ async def test_thermostat_set_by_hand_is_closed(hass: HomeAssistant) -> None:
     hass.states.async_set("climate.flur_thermostat", "heat", climate_attrs)
     hass.states.async_set("switch.flur_heating_valve", "unknown")
     await _setup(hass)
-    turn_off = async_mock_service(hass, "switch", "turn_off")
+    set_temperature = async_mock_service(hass, "climate", "set_temperature")
 
     valves = _entity(hass, "switch", f"{area.id}_valves")
     entity = hass.data["entity_components"]["switch"].get_entity(valves)
     assert hass.states.get(valves).attributes["actuators"][0]["open"] is None
     await entity.async_turn_off()
     await hass.async_block_till_done()
-    assert [call.data["entity_id"] for call in turn_off] == ["switch.flur_heating_valve"]
+    # 5 °C straight to the thermostat, never an "off".
+    assert [dict(call.data) for call in set_temperature] == [
+        {"entity_id": "climate.flur_thermostat", "temperature": 5}
+    ]
 
     # Closed now; set back to 21 °C by hand at once: not sent again so soon.
     hass.states.async_set("climate.flur_thermostat", "heat", {**climate_attrs, "temperature": 5})
     await hass.async_block_till_done()
     hass.states.async_set("climate.flur_thermostat", "heat", climate_attrs)
     await hass.async_block_till_done()
-    assert len(turn_off) == 1
+    assert len(set_temperature) == 1
     assert hass.states.get(valves).attributes["actuators"][0]["open"] is None

@@ -18,9 +18,9 @@ Per room it creates:
 
 Valves it knows:
 
-- Gigaset thermostats (`ts01`) through the *Heating valve* switch of the
-  Gigaset elements local gateway 1.0.73+ (on = 30 °C target, off = 5 °C;
-  a Gigaset thermostat has no real off).
+- Gigaset thermostats (`ts01`) found by the *Heating valve* switch of the
+  Gigaset elements local gateway 1.0.73+. A Gigaset thermostat has no
+  off: it gets 5 °C to close and 30 °C to open, sent to its climate entity.
 
 Where a valve is comes from its thermostat's target: the highest is open,
 the lowest (or off) closed, anything else (set by hand on the device) is

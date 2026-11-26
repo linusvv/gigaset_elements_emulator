@@ -338,6 +338,19 @@ def actuator_is_open(hass: HomeAssistant, actuator: Actuator) -> bool | None:
 
 async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_: bool) -> None:
     """Open or close one valve."""
+    if actuator.kind == KIND_SWITCH and actuator.setpoint_entity:
+        # A Gigaset thermostat has no "off": it gets its lowest target (5 °C)
+        # to close and its highest (30 °C) to open, straight on its climate.
+        state = hass.states.get(actuator.setpoint_entity)
+        attrs = state.attributes if state else {}
+        target = attrs.get("max_temp", 30) if open_ else attrs.get("min_temp", 5)
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"entity_id": actuator.setpoint_entity, "temperature": target},
+            blocking=False,
+        )
+        return
     if actuator.kind == KIND_SWITCH:
         await hass.services.async_call(
             "switch",
