@@ -242,6 +242,7 @@ DISCOVERY_SUFFIXES = (
     ("button", "_cal_reset"),
     ("button", "_siren_off"),
     ("switch", "_switch"),
+    ("switch", "_heating_valve"),
     ("event", "_button"),
 )
 
@@ -493,6 +494,11 @@ ENDNODE_COMMAND_RE = re.compile(r"[a-z0-9=,;._-]{1,48}")
 # se kontroluji pred serializaci do radkoveho protokolu gwctl. Rozsah 5-30 C
 # odpovida TS01 a umoznuje vsechny hodnoty, ktere nabizi climate entita.
 THERMOSTAT_SETPOINT_RE = re.compile(r"(?:[0-9]|[12][0-9]|30)(?:\.[0-9]{1,2})?")
+# The "Heating valve" switch of a TS01 drives it as a plain valve for a
+# room thermostat in Home Assistant (Generic thermostat helper): on sets the
+# highest target, so the valve opens fully, off the lowest, so it closes.
+# Anything from this threshold up counts as on.
+TS01_VALVE_ON_THRESHOLD = 25
 TS01_MIN_TEMPERATURE = Decimal("5")
 TS01_MAX_TEMPERATURE = Decimal("30")
 
@@ -1368,6 +1374,7 @@ class MqttBridge:
         client.subscribe(f"{self.base_topic}/+/+/command")
         client.subscribe(f"{self.base_topic}/+/+/set")
         client.subscribe(f"{self.base_topic}/ts01/+/setpoint/set")
+        client.subscribe(f"{self.base_topic}/ts01/+/valve/set")
         client.publish(f"{self.base_topic}/availability", "online", retain=True)
         if self.on_connected is not None:
             try:
@@ -1406,15 +1413,22 @@ class MqttBridge:
             elif (
                 len(parts) == 5
                 and parts[1] == "ts01"
-                and parts[3:5] == ["setpoint", "set"]
+                and parts[3:5] in (["setpoint", "set"], ["valve", "set"])
             ):
+                command = message.payload.decode("utf-8", "replace")
+                if parts[3] == "valve":
+                    command = str(
+                        TS01_MAX_TEMPERATURE
+                        if command.strip().upper() == "ON"
+                        else TS01_MIN_TEMPERATURE
+                    )
                 request = normalize_control_request(
                     {
                         "id": "mqtt-preview",
                         "action": "thermostat_setpoint",
                         "device_type": "ts01",
                         "device_id": parts[2],
-                        "command": message.payload.decode("utf-8", "replace"),
+                        "command": command,
                     }
                 )
                 value = request["command"]
@@ -2041,6 +2055,24 @@ class MqttBridge:
                 "precision": 0.1,
                 "json_attributes_topic": f"{root}/thermostat_state",
                 "unique_id": object_id + "_climate",
+            },
+        )
+        self.discovery(
+            "switch",
+            object_id + "_heating_valve",
+            {
+                **common,
+                "name": "Heating valve",
+                "icon": "mdi:valve",
+                "state_topic": f"{root}/setpoint",
+                "value_template": (
+                    "{{ 'ON' if value | float(0) >= "
+                    f"{TS01_VALVE_ON_THRESHOLD} else 'OFF' }}}}"
+                ),
+                "command_topic": f"{root}/valve/set",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "unique_id": object_id + "_heating_valve",
             },
         )
         self.discovery(

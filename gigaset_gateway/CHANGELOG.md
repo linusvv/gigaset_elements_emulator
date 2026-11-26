@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.73
+
+- New *Heating valve* switch on every thermostat (`ts01`): on sets the
+  highest target (30 °C, valve fully open), off the lowest (5 °C, closed).
+  It lets Home Assistant's own *Generic thermostat* helper regulate a room
+  by any temperature sensor, for example when the thermostat sits in a
+  heating manifold box instead of the room.
+
 ## 1.0.72
 
 - Activity log: a command for a device shows up once, when the base picks it

@@ -346,6 +346,40 @@ class CreFeedbackTests(unittest.TestCase):
         self.assertEqual(lines, [])
 
 
+class HeatingValveTests(unittest.TestCase):
+    SAMPLE = "ok;2113;2100;2370,2855,2955;0,2920;0,0;71"
+
+    def test_valve_switch_discovery(self) -> None:
+        mqtt = bridge()
+        mqtt.publish_event(
+            {"device_type": "ts01", "device_id": "02ebb2eee0", "sink": "state", "payload": self.SAMPLE},
+            BASE,
+        )
+        valve = configs(mqtt)["homeassistant/switch/gigaset_ts01_02ebb2eee0_heating_valve/config"]
+        self.assertEqual(valve["state_topic"], "gigaset/ts01/02ebb2eee0/setpoint")
+        self.assertEqual(valve["command_topic"], "gigaset/ts01/02ebb2eee0/valve/set")
+        self.assertEqual(
+            valve["value_template"], "{{ 'ON' if value | float(0) >= 25 else 'OFF' }}"
+        )
+
+    def _press(self, payload: bytes):
+        calls = []
+        mqtt = bridge(lambda *args: calls.append(args))
+        mqtt._on_message(
+            None,
+            None,
+            SimpleNamespace(topic="gigaset/ts01/02ebb2eee0/valve/set", payload=payload, retain=False),
+        )
+        return mqtt, calls
+
+    def test_valve_on_and_off_set_extreme_targets(self) -> None:
+        mqtt, calls = self._press(b"ON")
+        self.assertEqual(calls, [("thermostat_setpoint", "ts01", "02ebb2eee0", "", "30")])
+        self.assertEqual(last_value(mqtt, "gigaset/ts01/02ebb2eee0/setpoint"), "30.00")
+        _mqtt, calls = self._press(b"OFF")
+        self.assertEqual(calls[0][4], "5")
+
+
 class ActivityLabelTests(unittest.TestCase):
     def test_every_control_action_has_a_german_label(self) -> None:
         for action in gateway.CONTROL_ACTIONS:
