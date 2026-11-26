@@ -346,5 +346,15 @@ class CreFeedbackTests(unittest.TestCase):
         self.assertEqual(lines, [])
 
 
+class ActivityLabelTests(unittest.TestCase):
+    def test_every_control_action_has_a_german_label(self) -> None:
+        for action in gateway.CONTROL_ACTIONS:
+            self.assertNotEqual(gateway.activity_action(action), action, action)
+
+    def test_pattern_labels(self) -> None:
+        self.assertEqual(gateway.activity_action("pattern_doorbell"), "Tonmuster Türklingel")
+        self.assertEqual(gateway.activity_action("pattern_zvonek"), "Tonmuster Türklingel")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.72
+
+- Activity log: a command for a device shows up once, when the base picks it
+  up (`Sirene 026008b268: Sirene an – an die Base übergeben.`), instead of a
+  "requested" and a "picked up" line. Every command, siren pattern included,
+  now has a German name.
+
 ## 1.0.71
 
 - New *Activity* sensor on the base: a German log for the dashboard that

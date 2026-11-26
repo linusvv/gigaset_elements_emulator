@@ -84,6 +84,17 @@ ACTIVITY_ACTION_LABELS = {
     "calibrate_step2": "Kalibrierung Schritt 2",
     "thermostat_setpoint": "Solltemperatur setzen",
     "endnodes_cleanup": "Geräteliste der Base aufräumen",
+    "endnodes_dump": "Geräteliste der Base auslesen",
+    "endnode_command": "Gerätebefehl",
+    "siren_on": "Sirene an",
+    "siren_off": "Sirene aus",
+}
+ACTIVITY_PATTERN_LABELS = {
+    "off": "Aus",
+    "doorbell": "Türklingel",
+    "alarm": "Alarm",
+    "test": "Test",
+    "reminder": "Erinnerung",
 }
 ACTIVITY_MODE_LABELS = {
     "home": "Zuhause",
@@ -113,7 +124,9 @@ def activity_device(type_code: str, device_id: str) -> str:
 
 def activity_action(action: str) -> str:
     if action.startswith("pattern_"):
-        return f"Sirenenmuster {action[len('pattern_'):]}"
+        pattern = action[len("pattern_"):]
+        pattern = SIREN_PATTERN_ALIASES.get(pattern, pattern)
+        return f"Tonmuster {ACTIVITY_PATTERN_LABELS.get(pattern, pattern)}"
     return ACTIVITY_ACTION_LABELS.get(action, action)
 
 PLUG_TYPES = {"sp01", "sp02"}
@@ -2955,15 +2968,13 @@ class Gateway:
             )
             if request["action"] in ACTIVITY_QUIET_ACTIONS:
                 continue
-            target = (
-                f" für {activity_device(request['device_type'], request['device_id'])}"
-                if request["device_id"]
-                else ""
-            )
-            self.mqtt.log_activity(
-                f"Base hat „{activity_action(request['action'])}“{target} abgeholt.",
-                device=request["device_id"],
-            )
+            label = activity_action(request["action"])
+            if request["device_id"]:
+                name = activity_device(request["device_type"], request["device_id"])
+                text = f"{name}: {label} – an die Base übergeben."
+            else:
+                text = f"{label} – an die Base übergeben."
+            self.mqtt.log_activity(text, device=request["device_id"])
         return "".join(control_poll_line(request) + "\n" for request in queued)
 
     def _resolve_target_peers(self, request: dict[str, str]) -> list[str]:
@@ -3081,15 +3092,13 @@ class Gateway:
             + (f" base={base_key}" if base_key else ""),
             flush=True,
         )
-        if not quiet and action not in ACTIVITY_QUIET_ACTIONS:
-            target = (
-                f" für {activity_device(device_type, device_id)}" if device_id else ""
-            )
+        if not quiet and not device_id and action not in ACTIVITY_QUIET_ACTIONS:
+            # Device commands are reported once, when the base picks them up.
             if action == "pair_start":
                 text = "Anlernen angefordert – die Base holt den Befehl in wenigen Sekunden ab."
             else:
-                text = f"„{activity_action(action)}“{target} angefordert."
-            self.mqtt.log_activity(text, device=device_id)
+                text = f"{activity_action(action)} angefordert."
+            self.mqtt.log_activity(text)
         if not self.control_poll_seen_peers:
             print(
                 "CONTROL POZOR: základna si zatím ani jednou nepřišla pro příkaz, "
