@@ -1,22 +1,35 @@
-"""How the room sensors are combined."""
+"""How the zone sensors are combined, and which heating zone each area joins."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .const import ROLE_METHOD
+from .const import DOMAIN, ROLE_METHOD, ROLE_ZONE_CHOICE, ZONES_DEVICE
 from .fusion import METHOD_LABELS
-from .model import Room, RoomEntity, Settings, signal_settings
+from .model import Candidate, Room, RoomEntity, Settings, signal_settings
 
 _BY_LABEL = {label: key for key, label in METHOD_LABELS.items()}
+
+OPTION_NONE = "Keine Heizzone"
+OPTION_OWN = "Eigene Heizzone"
+OPTION_JOIN = "Zu {}"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities) -> None:
     data = entry.runtime_data
-    async_add_entities(FusionMethod(room, data.settings) for room in data.rooms)
+    entities: list = [FusionMethod(room, data.settings) for room in data.rooms]
+    entities.extend(
+        ZoneChoice(entry, data.settings, candidate, data.candidates, data.rooms)
+        for candidate in data.candidates
+    )
+    async_add_entities(entities)
 
 
 class FusionMethod(RoomEntity, SelectEntity):
@@ -39,3 +52,87 @@ class FusionMethod(RoomEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         self.settings.set_method(self.room.area_id, _BY_LABEL.get(option, "mean"))
         async_dispatcher_send(self.hass, signal_settings(self.room.area_id), "method")
+
+
+class ZoneChoice(SelectEntity):
+    """The heating zone of one area: its own, another area's, or none.
+
+    Changing it regroups the zones, so the integration reloads.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_icon = "mdi:home-group"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(
+        self,
+        entry: ConfigEntry,
+        settings: Settings,
+        candidate: Candidate,
+        candidates: list[Candidate],
+        rooms: list[Room],
+    ) -> None:
+        self._entry = entry
+        self._settings = settings
+        self.candidate = candidate
+        self._attr_unique_id = f"zone_{candidate.area_id}"
+        self._attr_name = candidate.name
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, ZONES_DEVICE)},
+            name="Heizzonen",
+            manufacturer="Raumheizung",
+            model="Zuordnung",
+        )
+        # Areas that can lead a zone: the ones with a valve.
+        self._leaders = {
+            item.name: item.area_id
+            for item in candidates
+            if item.has_valve and item.area_id != candidate.area_id
+        }
+        options = [OPTION_NONE]
+        if candidate.has_valve:
+            options.append(OPTION_OWN)
+        options += [OPTION_JOIN.format(name) for name in sorted(self._leaders)]
+        self._attr_options = options
+        self._zone = next(
+            (
+                room
+                for room in rooms
+                if candidate.name in room.members or room.area_id == candidate.area_id
+            ),
+            None,
+        )
+
+    @property
+    def current_option(self) -> str:
+        if self._zone is None:
+            return OPTION_NONE
+        if self._zone.area_id == self.candidate.area_id:
+            return OPTION_OWN
+        leader = next(
+            (name for name, area_id in self._leaders.items() if area_id == self._zone.area_id),
+            None,
+        )
+        return OPTION_JOIN.format(leader) if leader else OPTION_NONE
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "role": ROLE_ZONE_CHOICE,
+            "area_id": self.candidate.area_id,
+            "has_valve": self.candidate.has_valve,
+            "zone_area_id": self._zone.area_id if self._zone else None,
+            "zone": self._zone.name if self._zone else None,
+        }
+
+    async def async_select_option(self, option: str) -> None:
+        if option == OPTION_NONE:
+            choice = ""
+        elif option == OPTION_OWN:
+            choice = self.candidate.area_id
+        else:
+            name = option[len(OPTION_JOIN.format("")):]
+            choice = self._leaders.get(name, "")
+        self._settings.set_zone_choice(self.candidate.area_id, choice)
+        self.hass.config_entries.async_schedule_reload(self._entry.entry_id)

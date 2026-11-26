@@ -26,6 +26,15 @@ Valves it knows:
 Rooms, sensors and valves follow the areas: give a device an area and it
 joins that room about 10 seconds later.
 
+## Heating zones
+
+Every area with a valve starts as its own heating zone. The device
+*Heizzonen* has one choice per area (every area with a valve or a
+temperature sensor): *Eigene Heizzone*, *Zu <Raum>* to join that room's
+zone, or *Keine Heizzone*. A zone then uses the sensors and valves of all
+its rooms. Its entities keep the key of the room the others joined, so a
+Versatile Thermostat made for that room keeps working.
+
 ## Setup
 
 1. Copy `custom_components/raumheizung` to Home Assistant's

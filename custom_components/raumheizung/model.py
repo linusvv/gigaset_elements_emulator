@@ -48,10 +48,27 @@ class Actuator:
 
 @dataclass(frozen=True)
 class Room:
+    """A heating zone: one or more areas regulated together.
+
+    area_id is the zone's leading area (the one the others joined); its
+    entities keep that key, so a Versatile Thermostat set up for a single
+    room keeps working when more rooms join it.
+    """
+
     area_id: str
     name: str
     sources: tuple[Source, ...]
     actuators: tuple[Actuator, ...]
+    members: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """An area that can belong to a heating zone (it has a valve or a sensor)."""
+
+    area_id: str
+    name: str
+    has_valve: bool
 
 
 def _area_of(entry: er.RegistryEntry, devices: dr.DeviceRegistry) -> str | None:
@@ -94,8 +111,12 @@ def _is_temperature(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
 
 
 @callback
-def discover_rooms(hass: HomeAssistant) -> list[Room]:
-    """Every area with at least one valve, with its valves and room sensors."""
+def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], list[Candidate]]:
+    """Heating zones, and every area that could belong to one.
+
+    An area with a valve forms its own zone unless it joined another one;
+    an area with only sensors belongs to no zone until it joins one.
+    """
     entities = er.async_get(hass)
     devices = dr.async_get(hass)
     areas = ar.async_get(hass)
@@ -119,7 +140,7 @@ def discover_rooms(hass: HomeAssistant) -> list[Room]:
         if not _is_temperature(hass, entry):
             continue
         area_id = _area_of(entry, devices)
-        if area_id not in actuators:
+        if area_id is None:
             continue
         sources.setdefault(area_id, []).append(
             Source(
@@ -129,36 +150,85 @@ def discover_rooms(hass: HomeAssistant) -> list[Room]:
             )
         )
 
-    rooms = []
-    for area_id, room_actuators in actuators.items():
+    def area_name(area_id: str) -> str:
         area = areas.async_get_area(area_id)
+        return area.name if area else area_id
+
+    candidates = sorted(
+        (
+            Candidate(area_id, area_name(area_id), area_id in actuators)
+            for area_id in set(actuators) | set(sources)
+            if areas.async_get_area(area_id) is not None
+        ),
+        key=lambda item: item.name,
+    )
+
+    chosen: dict[str, str | None] = {}
+    for candidate in candidates:
+        choice = settings.zone_choice(candidate.area_id)
+        if choice is None or choice == candidate.area_id:
+            # Default, or explicitly its own zone: only possible with a valve.
+            chosen[candidate.area_id] = candidate.area_id if candidate.has_valve else None
+        elif choice == "":
+            chosen[candidate.area_id] = None
+        else:
+            chosen[candidate.area_id] = choice
+
+    def zone_of(area_id: str) -> str | None:
+        leader = chosen.get(area_id)
+        if leader is None or leader == area_id:
+            return leader
+        # Joining is only possible into an area that leads its own zone;
+        # otherwise (leader gone, or itself joined elsewhere) fall back.
+        if chosen.get(leader) == leader:
+            return leader
+        return area_id if area_id in actuators else None
+
+    members: dict[str, list[str]] = {}
+    for candidate in candidates:
+        zone = zone_of(candidate.area_id)
+        if zone is not None:
+            members.setdefault(zone, []).append(candidate.area_id)
+
+    rooms = []
+    for leader, member_ids in members.items():
+        ordered = [leader] + sorted(
+            (item for item in member_ids if item != leader), key=area_name
+        )
+        names = tuple(area_name(item) for item in ordered)
+        zone_sources = [source for item in ordered for source in sources.get(item, [])]
+        zone_actuators = [actuator for item in ordered for actuator in actuators.get(item, [])]
         rooms.append(
             Room(
-                area_id,
-                area.name if area else area_id,
-                tuple(sorted(sources.get(area_id, []), key=lambda item: item.name)),
-                tuple(sorted(room_actuators, key=lambda item: item.name)),
+                leader,
+                " + ".join(names),
+                tuple(sorted(zone_sources, key=lambda item: item.name)),
+                tuple(sorted(zone_actuators, key=lambda item: item.name)),
+                names,
             )
         )
-    return sorted(rooms, key=lambda room: room.name)
+    return sorted(rooms, key=lambda room: room.name), candidates
 
 
-def layout_signature(rooms: list[Room]) -> tuple:
+def layout_signature(rooms: list[Room], candidates: list[Candidate]) -> tuple:
     """What, if it changes, needs the entities to be created anew."""
-    return tuple(
-        (
-            room.area_id,
-            room.name,
-            tuple(source.entity_id for source in room.sources),
-            tuple(actuator.entity_id for actuator in room.actuators),
-        )
-        for room in rooms
+    return (
+        tuple(
+            (
+                room.area_id,
+                room.name,
+                tuple(source.entity_id for source in room.sources),
+                tuple(actuator.entity_id for actuator in room.actuators),
+            )
+            for room in rooms
+        ),
+        tuple((item.area_id, item.name, item.has_valve) for item in candidates),
     )
 
 
-def unique_ids(rooms: list[Room]) -> set[str]:
-    """Unique ids of every entity the platforms create for these rooms."""
-    ids: set[str] = set()
+def unique_ids(rooms: list[Room], candidates: list[Candidate]) -> set[str]:
+    """Unique ids of every entity the platforms create."""
+    ids: set[str] = {f"zone_{item.area_id}" for item in candidates}
     for room in rooms:
         base = room.area_id
         ids |= {
@@ -202,6 +272,14 @@ class Settings:
         self._room(area_id)["method"] = method
         self._save()
 
+    def zone_choice(self, area_id: str) -> str | None:
+        """None: default; "": no zone; an area id: own zone or the zone joined."""
+        return self.data.get(area_id, {}).get("zone")
+
+    def set_zone_choice(self, area_id: str, choice: str) -> None:
+        self._room(area_id)["zone"] = choice
+        self._save()
+
     def enabled(self, area_id: str, group: str, entity_id: str, default: bool) -> bool:
         return bool(self._room(area_id).get(group, {}).get(entity_id, default))
 
@@ -214,6 +292,7 @@ class Settings:
 class RuntimeData:
     settings: Settings
     rooms: list[Room]
+    candidates: list[Candidate]
 
 
 @callback
@@ -289,15 +368,20 @@ class RoomEntity(Entity):
         self._attr_unique_id = f"{room.area_id}_{suffix}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, room.area_id)},
-            name=f"Raumheizung {room.name}",
+            name=f"Heizzone {room.name}",
             manufacturer="Raumheizung",
-            model="Raum",
-            suggested_area=room.name,
+            model="Heizzone",
+            suggested_area=room.members[0] if room.members else room.name,
         )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"role": self._role, "area_id": self.room.area_id}
+        return {
+            "role": self._role,
+            "area_id": self.room.area_id,
+            "zone": self.room.name,
+            "members": list(self.room.members),
+        }
 
     def valves_entity_id(self) -> str | None:
         return er.async_get(self.hass).async_get_entity_id(
@@ -342,6 +426,7 @@ class RoomEntity(Entity):
 
 __all__ = [
     "Actuator",
+    "Candidate",
     "REGULATOR_MISSING",
     "Room",
     "RoomEntity",
@@ -351,7 +436,7 @@ __all__ = [
     "VTHERM_DOMAIN",
     "actuator_is_open",
     "async_command_actuator",
-    "discover_rooms",
+    "discover",
     "find_regulator",
     "layout_signature",
     "signal_settings",

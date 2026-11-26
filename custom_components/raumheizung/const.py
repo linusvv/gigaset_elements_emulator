@@ -28,6 +28,10 @@ ROLE_ACTUATOR = "actuator"
 ROLE_REGULATOR = "regulator"
 ROLE_COEF_INT = "coef_int"
 ROLE_AUTO_TPI = "auto_tpi"
+ROLE_ZONE_CHOICE = "zone_choice"
+
+# Device holding the "which heating zone" choice of every area.
+ZONES_DEVICE = "zones"
 
 VTHERM_DOMAIN = "versatile_thermostat"
 REGULATOR_MISSING = "missing"

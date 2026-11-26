@@ -181,3 +181,56 @@ async def test_single_instance_flow(hass: HomeAssistant) -> None:
     assert result["type"] == "form"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] == "create_entry"
+
+
+async def test_rooms_join_a_heating_zone(hass: HomeAssistant) -> None:
+    living = await _room(hass)
+    areas = ar.async_get(hass)
+    entities = er.async_get(hass)
+    kitchen = areas.async_create("Küche")
+    bath = areas.async_create("Bad")
+
+    def add(domain, platform, unique_id, object_id, area_id, device_class=None):
+        entry = entities.async_get_or_create(
+            domain, platform, unique_id, suggested_object_id=object_id,
+            original_device_class=device_class,
+        )
+        entities.async_update_entity(entry.entity_id, area_id=area_id)
+
+    add("switch", "mqtt", "gigaset_ts01_02ebacc3d8_heating_valve", "kueche_heating_valve", kitchen.id)
+    add("sensor", "fritzbox", "fritz_kueche_temperature", "kueche_temperature", kitchen.id, "temperature")
+    add("sensor", "mqtt", "gigaset_cl01_bad_temperature", "bad_temperature", bath.id, "temperature")
+    hass.states.async_set("sensor.kueche_temperature", "19.0", {"device_class": "temperature"})
+    hass.states.async_set("sensor.bad_temperature", "24.0", {"device_class": "temperature"})
+    entry = await _setup(hass)
+
+    # Two zones (Wohnzimmer, Küche); Bad has only a sensor and joins nothing.
+    assert _entity(hass, "sensor", f"{kitchen.id}_temperature")
+    bath_choice = _entity(hass, "select", f"zone_{bath.id}")
+    assert hass.states.get(bath_choice).state == "Keine Heizzone"
+    assert "Eigene Heizzone" not in hass.states.get(bath_choice).attributes["options"]
+
+    # Küche and Bad join Wohnzimmer.
+    for area in (kitchen, bath):
+        await hass.services.async_call(
+            "select", "select_option",
+            {"entity_id": _entity(hass, "select", f"zone_{area.id}"), "option": "Zu Wohnzimmer"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+    assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{kitchen.id}_temperature") is None
+    temperature = _entity(hass, "sensor", f"{living}_temperature")
+    state = hass.states.get(temperature)
+    # Wohnzimmer 21 + FRITZ! 23 + Küche 19 + Bad 24
+    assert float(state.state) == 21.75
+    assert state.attributes["members"] == ["Wohnzimmer", "Bad", "Küche"]
+    valves = hass.states.get(_entity(hass, "switch", f"{living}_valves"))
+    assert [item["entity_id"] for item in valves.attributes["actuators"]] == [
+        "switch.kachelofen_heating_valve",
+        "switch.kueche_heating_valve",
+    ]
+    # The choice survives a reload.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(_entity(hass, "select", f"zone_{kitchen.id}")).state == "Zu Wohnzimmer"

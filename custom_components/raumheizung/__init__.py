@@ -22,18 +22,23 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
-from .const import DOMAIN, LAYOUT_CHECK_DELAY, PLATFORMS
-from .model import RuntimeData, Settings, discover_rooms, layout_signature, unique_ids
+from .const import DOMAIN, LAYOUT_CHECK_DELAY, PLATFORMS, ZONES_DEVICE
+from .model import RuntimeData, Settings, discover, layout_signature, unique_ids
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    settings = Settings(hass)
-    await settings.async_load()
-    rooms = discover_rooms(hass)
-    entry.runtime_data = RuntimeData(settings, rooms)
-    _remove_leftovers(hass, entry, rooms)
+    # Kept across reloads: a choice made just before a reload (zone changes
+    # reload at once) may not have reached the disk yet.
+    settings = hass.data.setdefault(DOMAIN, {}).get("settings")
+    if settings is None:
+        settings = Settings(hass)
+        await settings.async_load()
+        hass.data[DOMAIN]["settings"] = settings
+    rooms, candidates = discover(hass, settings)
+    entry.runtime_data = RuntimeData(settings, rooms, candidates)
+    _remove_leftovers(hass, entry, rooms, candidates)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _watch_layout(hass, entry, layout_signature(rooms))
+    _watch_layout(hass, entry, settings, layout_signature(rooms, candidates))
     return True
 
 
@@ -49,22 +54,26 @@ async def async_remove_config_entry_device(
 
 
 @callback
-def _remove_leftovers(hass: HomeAssistant, entry: ConfigEntry, rooms: list) -> None:
-    """Drop entities and devices of rooms, sensors and valves that are gone."""
+def _remove_leftovers(
+    hass: HomeAssistant, entry: ConfigEntry, rooms: list, candidates: list
+) -> None:
+    """Drop entities and devices of zones, sensors and valves that are gone."""
     entities = er.async_get(hass)
-    wanted = unique_ids(rooms)
+    wanted = unique_ids(rooms, candidates)
     for item in er.async_entries_for_config_entry(entities, entry.entry_id):
         if item.unique_id not in wanted:
             entities.async_remove(item.entity_id)
     devices = dr.async_get(hass)
-    areas = {room.area_id for room in rooms}
+    areas = {room.area_id for room in rooms} | {ZONES_DEVICE}
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         if not any(ident[0] == DOMAIN and ident[1] in areas for ident in device.identifiers):
             devices.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
 
 
 @callback
-def _watch_layout(hass: HomeAssistant, entry: ConfigEntry, signature: tuple) -> None:
+def _watch_layout(
+    hass: HomeAssistant, entry: ConfigEntry, settings: Settings, signature: tuple
+) -> None:
     """Reload when a room, sensor or valve appears or goes away.
 
     Registries change when a device gets an area, a sensor is added or a
@@ -76,7 +85,7 @@ def _watch_layout(hass: HomeAssistant, entry: ConfigEntry, signature: tuple) -> 
     def _check(_now) -> None:
         nonlocal pending
         pending = None
-        if layout_signature(discover_rooms(hass)) != signature:
+        if layout_signature(*discover(hass, settings)) != signature:
             hass.config_entries.async_schedule_reload(entry.entry_id)
 
     @callback
