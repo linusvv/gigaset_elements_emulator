@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.76
+
+- A command a device rejected is shown in the activity log with the device
+  and what the command was, instead of the raw message, and says when the
+  device is not known at all (not paired). The same rejected command is
+  shown at most once an hour: base rules repeat theirs every time a sensor
+  reports.
+
 ## 1.0.75
 
 - The *Heating valve* switch is *off* only at the lowest target (5 °C; the

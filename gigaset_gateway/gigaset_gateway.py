@@ -109,6 +109,9 @@ ACTIVITY_QUIET_ACTIONS = {"plug_on", "plug_off", "thermostat_setpoint"}
 ACTIVITY_LIMIT = 40
 # A device that keeps reporting is listed again after this much silence.
 ACTIVITY_SEEN_INTERVAL = 15 * 60
+# The same rejected command is logged once in this many seconds; base rules
+# repeat theirs every time a sensor reports.
+ACTIVITY_REJECT_INTERVAL = 60 * 60
 CRE_PAIR_WINDOW_RE = re.compile(r"parovaci okno se zavre za (\d+) s")
 
 
@@ -128,6 +131,34 @@ def activity_action(action: str) -> str:
         pattern = SIREN_PATTERN_ALIASES.get(pattern, pattern)
         return f"Tonmuster {ACTIVITY_PATTERN_LABELS.get(pattern, pattern)}"
     return ACTIVITY_ACTION_LABELS.get(action, action)
+
+def rejected_command_text(body: str, known: dict[str, str]) -> tuple[str, str, str]:
+    """German activity line for a command a device rejected (sink/unknown).
+
+    known maps device id -> type code of every device the gateway knows.  Returns
+    (text, device id, key for repeats); the key leaves out values, so a rule
+    sending a new temperature each time still counts as the same command.
+    """
+    try:
+        document = json.loads(body)
+    except json.JSONDecodeError:
+        document = None
+    if not isinstance(document, dict):
+        text = body.strip()[:150]
+        return f"Ein Gerät hat einen Befehl nicht angenommen: {text}", "", text
+    device_id = str(document.get("id", "")).lower()
+    operation = str(document.get("operation", "")).strip()
+    type_code = known.get(device_id, "")
+    name = activity_device(type_code, device_id) if type_code else f"Gerät {device_id}"
+    if operation.startswith("set=extemp"):
+        label = "Raumtemperatur von einem Klimasensor (Regel der Base)"
+    else:
+        label = f"„{operation[:60]}“"
+    text = f"{name} hat einen Befehl nicht angenommen: {label}."
+    if not type_code:
+        text += " Das Gerät ist dem Gateway unbekannt – vermutlich an keiner Base angelernt."
+    return text, device_id, f"{device_id}/{operation.split(',', 1)[0]}"
+
 
 PLUG_TYPES = {"sp01", "sp02"}
 PLUG_SWITCH_PAYLOADS = {
@@ -2771,6 +2802,7 @@ class Gateway:
         self.pairing_until: dict[str, float] = {}
         # Device key -> when the activity log last mentioned it.
         self.activity_seen: dict[str, float] = {}
+        self.rejects_logged: dict[str, float] = {}
         self.mqtt = MqttBridge(
             config.get("mqtt", {}),
             self.request_control_action,
@@ -3577,10 +3609,16 @@ class Gateway:
         if path.startswith("/api/v1/bs/sink/unknown"):
             # Sem zakladna hlasi prikaz, kteremu uzel nerozumel (ule/error.c).
             print(f"UZEL ODMÍTL {peer} {text.strip()}", flush=True)
-            self.mqtt.log_activity(
-                f"Ein Gerät hat einen Befehl nicht angenommen: {text.strip()[:150]}",
-                "warning",
-            )
+            known = {
+                key.split("/", 1)[1]: key.split("/", 1)[0]
+                for key in self.state
+                if "/" in key
+            }
+            line, device_id, repeat_key = rejected_command_text(text, known)
+            now = time.time()
+            if now - self.rejects_logged.get(repeat_key, 0) >= ACTIVITY_REJECT_INTERVAL:
+                self.rejects_logged[repeat_key] = now
+                self.mqtt.log_activity(line, "warning", device_id)
 
         self.remember_base_identity(peer, base_identity_from_action(path, text))
 

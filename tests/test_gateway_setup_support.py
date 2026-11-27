@@ -406,3 +406,30 @@ class ActivityLabelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RejectedCommandTextTest(unittest.TestCase):
+    def test_extemp_for_unknown_thermostat(self):
+        body = (
+            '{ "type": "endnode", "operation": "set=extemp,rule,1950", '
+            '"id": "02ebab8370", "timestamp": 1, "seq_number": 2 }'
+        )
+        text, device, key = gateway.rejected_command_text(body, {})
+        self.assertEqual(device, "02ebab8370")
+        self.assertIn("Gerät 02ebab8370", text)
+        self.assertIn("Klimasensor", text)
+        self.assertIn("unbekannt", text)
+        # A new temperature is still the same command.
+        other = body.replace("1950", "1940")
+        self.assertEqual(gateway.rejected_command_text(other, {})[2], key)
+
+    def test_known_device_is_named(self):
+        body = '{"operation": "set=foo,1", "id": "02ebb2eee0"}'
+        text, _, _ = gateway.rejected_command_text(body, {"02ebb2eee0": "ts01"})
+        self.assertTrue(text.startswith("Thermostat 02ebb2eee0 hat"), text)
+        self.assertNotIn("unbekannt", text)
+
+    def test_not_json(self):
+        text, device, _ = gateway.rejected_command_text("garbage", {})
+        self.assertEqual(device, "")
+        self.assertIn("garbage", text)
