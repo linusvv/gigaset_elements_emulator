@@ -30,6 +30,9 @@
     "select": {
       "fusion_method": {
         "name": "Sensoren kombinieren"
+      },
+      "control": {
+        "name": "Ventilsteuerung"
       }
     },
     "number": {

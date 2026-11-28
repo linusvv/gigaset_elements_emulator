@@ -30,6 +30,9 @@
     "select": {
       "fusion_method": {
         "name": "Combine sensors"
+      },
+      "control": {
+        "name": "Valve control"
       }
     },
     "number": {

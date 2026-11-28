@@ -12,6 +12,7 @@ Per room it creates:
 | *Sensoren kombinieren* | How the sensors are combined. |
 | one switch per temperature sensor | Whether it counts. Sensors built into a valve (a FRITZ!DECT thermostat) start switched off. |
 | *Heizventile* | Opens or closes all valves of the room. This is the heater of the room's VTherm. |
+| *Ventilsteuerung* | *Auf/Zu* or *Stufenlos*, see below. |
 | one switch per valve | Whether the room drives it. |
 | *Regler* | The VTherm that uses *Heizventile*, found automatically. |
 | *Regelstärke (coef_int)*, *Auto-TPI* | TPI settings of that VTherm, through its own services. |
@@ -31,6 +32,23 @@ what its zone wants is put back, at most every 15 minutes.
 
 Rooms, sensors and valves follow the areas: give a device an area and it
 joins that room about 10 seconds later.
+
+## Valve control
+
+*Auf/Zu (Versatile Thermostat)*, the default: VTherm switches *Heizventile*
+in TPI cycles and every valve goes fully open (30 °C) and closed (5 °C).
+Each cycle runs the motor of every thermostat twice.
+
+*Stufenlos (Thermostate regeln)*: every Gigaset thermostat of the zone gets
+the VTherm's target and the zone's *Raumtemperatur* (gateway 1.0.77+) and
+regulates its valve in small steps by itself, on the room temperature
+instead of its own sensor next to the radiator. VTherm still sets the target
+(presets, window detection, off); its on/off cycles are ignored. The room
+temperature is sent when it moved by 0.2 °C (at most every 5 minutes) and at
+least every 15 minutes; a valve left out of the zone, and every valve while
+VTherm is off, is closed at 5 °C. Switching back to *Auf/Zu* hands each
+thermostat back to its own sensor. A FRITZ!DECT thermostat gets the target
+and regulates on its own sensor.
 
 ## Heating zones
 

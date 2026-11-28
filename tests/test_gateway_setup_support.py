@@ -394,6 +394,45 @@ class HeatingValveTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
 
+class RoomTemperatureTests(unittest.TestCase):
+    def test_command_text(self) -> None:
+        self.assertEqual(gateway.ts01_room_temperature_command("21.1"), "set=extemp,rule,2110")
+        self.assertEqual(gateway.ts01_room_temperature_command("19.95"), "set=extemp,rule,1995")
+        self.assertEqual(gateway.ts01_room_temperature_command("-3"), "set=extemp,rule,0")
+        self.assertEqual(gateway.ts01_room_temperature_command("off"), "set=extemp,rule,off")
+        for bad in ("41", "abc", "21;cal", "1e3"):
+            with self.assertRaises(ValueError):
+                gateway.ts01_room_temperature_command(bad)
+
+    def test_discovery_and_mqtt_command(self) -> None:
+        calls = []
+        mqtt = bridge(lambda *args: calls.append(args))
+        mqtt.publish_event(
+            {"device_type": "ts01", "device_id": "02ebb2eee0", "sink": "state",
+             "payload": HeatingValveTests.SAMPLE},
+            BASE,
+        )
+        found = configs(mqtt)
+        number = found["homeassistant/number/gigaset_ts01_02ebb2eee0_room_temperature/config"]
+        button = found["homeassistant/button/gigaset_ts01_02ebb2eee0_own_sensor/config"]
+        topic = "gigaset/ts01/02ebb2eee0/room_temperature/set"
+        self.assertEqual(number["command_topic"], topic)
+        self.assertEqual(button["command_topic"], topic)
+        self.assertEqual(button["payload_press"], "off")
+        mqtt._on_message(None, None, SimpleNamespace(topic=topic, payload=b"20.5", retain=False))
+        self.assertEqual(
+            calls, [("thermostat_room_temperature", "ts01", "02ebb2eee0", "", "set=extemp,rule,2050")]
+        )
+        request = gateway.normalize_control_request(
+            {"id": "x", "action": "thermostat_room_temperature", "device_type": "ts01",
+             "device_id": "02ebb2eee0", "command": "set=extemp,rule,2050"}
+        )
+        self.assertEqual(
+            gateway.control_poll_line(request),
+            "endnode|x/thermostat_room_temperature|set=extemp,rule,2050|02ebb2eee0|ts01",
+        )
+
+
 class ActivityLabelTests(unittest.TestCase):
     def test_every_control_action_has_a_german_label(self) -> None:
         for action in gateway.CONTROL_ACTIONS:
@@ -417,7 +456,7 @@ class RejectedCommandTextTest(unittest.TestCase):
         text, device, key = gateway.rejected_command_text(body, {})
         self.assertEqual(device, "02ebab8370")
         self.assertIn("Gerät 02ebab8370", text)
-        self.assertIn("Klimasensor", text)
+        self.assertIn("Raumtemperatur", text)
         self.assertIn("unbekannt", text)
         # A new temperature is still the same command.
         other = body.replace("1950", "1940")

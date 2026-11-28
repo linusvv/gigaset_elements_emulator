@@ -280,3 +280,90 @@ async def test_thermostat_set_by_hand_is_closed(hass: HomeAssistant, freezer) ->
     await hass.async_block_till_done()
     assert len(set_temperature) == 1
     assert hass.states.get(valves).attributes["actuators"][0]["open"] is None
+
+
+async def test_modulating_zone_sends_target_and_room_temperature(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Stufenlos: each thermostat gets the zone's target and room temperature."""
+    from homeassistant.helpers import device_registry as dr
+
+    area = ar.async_get(hass).async_create("Flur")
+    entities = er.async_get(hass)
+    source = MockConfigEntry(domain="mqtt")
+    source.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=source.entry_id, identifiers={("mqtt", "gigaset_ts01_02ebab4c10")}
+    )
+    dr.async_get(hass).async_update_device(device.id, area_id=area.id)
+    for domain, unique_id, object_id in (
+        ("switch", "gigaset_ts01_02ebab4c10_heating_valve", "flur_heating_valve"),
+        ("climate", "gigaset_ts01_02ebab4c10_climate", "flur_thermostat"),
+        ("number", "gigaset_ts01_02ebab4c10_room_temperature", "flur_room_temperature"),
+        ("button", "gigaset_ts01_02ebab4c10_own_sensor", "flur_own_sensor"),
+    ):
+        entities.async_get_or_create(
+            domain, "mqtt", unique_id, suggested_object_id=object_id, device_id=device.id
+        )
+    sensor = entities.async_get_or_create(
+        "sensor", "mqtt", "gigaset_cl01_2_temperature", suggested_object_id="flur_klima",
+        original_device_class="temperature",
+    )
+    entities.async_update_entity(sensor.entity_id, area_id=area.id)
+    hass.states.async_set(sensor.entity_id, "21.1", {"device_class": "temperature"})
+    climate_attrs = {"min_temp": 5, "max_temp": 30, "temperature": 5}
+    hass.states.async_set("climate.flur_thermostat", "heat", climate_attrs)
+    await _setup(hass)
+    valves = _entity(hass, "switch", f"{area.id}_valves")
+    hass.states.async_set(
+        "climate.flur_vtherm",
+        "heat",
+        {"temperature": 20.5, "vtherm_over_switch": {"underlying_entities": [valves]}},
+    )
+    await hass.async_block_till_done()
+    set_temperature = async_mock_service(hass, "climate", "set_temperature")
+    set_value = async_mock_service(hass, "number", "set_value")
+    press = async_mock_service(hass, "button", "press")
+
+    control = _entity(hass, "select", f"{area.id}_control")
+    await hass.services.async_call(
+        "select", "select_option",
+        {"entity_id": control, "option": "Stufenlos (Thermostate regeln)"}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert [dict(call.data) for call in set_temperature] == [
+        {"entity_id": "climate.flur_thermostat", "temperature": 20.5}
+    ]
+    assert [dict(call.data) for call in set_value] == [
+        {"entity_id": "number.flur_room_temperature", "value": 21.1}
+    ]
+    # The regulator's on/off cycles change nothing.
+    await hass.services.async_call("switch", "turn_off", {"entity_id": valves}, blocking=True)
+    hass.states.async_set("climate.flur_thermostat", "heat", {**climate_attrs, "temperature": 20.5})
+    await hass.async_block_till_done()
+    assert len(set_temperature) == 1
+
+    # Small changes of the room temperature wait; a bigger one after 5 min goes out.
+    hass.states.async_set(sensor.entity_id, "21.2", {"device_class": "temperature"})
+    await hass.async_block_till_done()
+    assert len(set_value) == 1
+    freezer.tick(301)
+    hass.states.async_set(sensor.entity_id, "21.4", {"device_class": "temperature"})
+    await hass.async_block_till_done()
+    assert set_value[-1].data["value"] == 21.4
+
+    # The regulator off (window open, or switched off): the valve closes at 5 °C.
+    hass.states.async_set(
+        "climate.flur_vtherm", "off",
+        {"temperature": 20.5, "vtherm_over_switch": {"underlying_entities": [valves]}},
+    )
+    await hass.async_block_till_done()
+    assert set_temperature[-1].data == {"entity_id": "climate.flur_thermostat", "temperature": 5}
+
+    # Back to switching: the thermostat regulates on its own sensor again.
+    await hass.services.async_call(
+        "select", "select_option",
+        {"entity_id": control, "option": "Auf/Zu (Versatile Thermostat)"}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert [dict(call.data) for call in press] == [{"entity_id": "button.flur_own_sensor"}]

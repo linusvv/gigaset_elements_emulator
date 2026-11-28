@@ -16,6 +16,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    CONTROL_SWITCH,
     DOMAIN,
     IGNORED_SOURCE_PLATFORMS,
     KIND_CLIMATE,
@@ -48,6 +49,11 @@ class Actuator:
     # Gigaset thermostat has no "off": closed is 5 °C, open 30 °C, and any
     # other target means it regulates on its own sensor.
     setpoint_entity: str | None = None
+    # Gigaset gateway 1.0.77+: where the room temperature is sent so the
+    # thermostat regulates on it, and the button that hands it back to its
+    # own sensor.
+    room_temperature_entity: str | None = None
+    own_sensor_entity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +139,18 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
         for entry in enabled
         if entry.domain == "climate" and entry.device_id
     }
+    def by_suffix(domain: str, suffix: str) -> dict[str, str]:
+        return {
+            entry.device_id: entry.entity_id
+            for entry in enabled
+            if entry.domain == domain
+            and entry.platform == "mqtt"
+            and entry.device_id
+            and (entry.unique_id or "").endswith(suffix)
+        }
+
+    room_temperatures = by_suffix("number", "_room_temperature")
+    own_sensors = by_suffix("button", "_own_sensor")
     for entry in enabled:
         kind = _actuator_kind(entry)
         area_id = _area_of(entry, devices) if kind else None
@@ -140,7 +158,14 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
             continue
         setpoint = entry.entity_id if kind == KIND_CLIMATE else climates.get(entry.device_id)
         actuators.setdefault(area_id, []).append(
-            Actuator(entry.entity_id, _display_name(hass, entry), kind, setpoint)
+            Actuator(
+                entry.entity_id,
+                _display_name(hass, entry),
+                kind,
+                setpoint,
+                room_temperatures.get(entry.device_id),
+                own_sensors.get(entry.device_id),
+            )
         )
         if entry.device_id:
             actuator_devices.add(entry.device_id)
@@ -228,7 +253,10 @@ def layout_signature(rooms: list[Room], candidates: list[Candidate]) -> tuple:
                 room.area_id,
                 room.name,
                 tuple(source.entity_id for source in room.sources),
-                tuple(actuator.entity_id for actuator in room.actuators),
+                tuple(
+                    (actuator.entity_id, actuator.room_temperature_entity)
+                    for actuator in room.actuators
+                ),
             )
             for room in rooms
         ),
@@ -248,6 +276,7 @@ def unique_ids(rooms: list[Room], candidates: list[Candidate]) -> set[str]:
             f"{base}_regulator",
             f"{base}_coef_int",
             f"{base}_auto_tpi",
+            f"{base}_control",
         }
         ids |= {f"{base}_source_{source.entity_id}" for source in room.sources}
         ids |= {f"{base}_actuator_{actuator.entity_id}" for actuator in room.actuators}
@@ -288,6 +317,13 @@ class Settings:
 
     def set_zone_choice(self, area_id: str, choice: str) -> None:
         self._room(area_id)["zone"] = choice
+        self._save()
+
+    def control(self, area_id: str) -> str:
+        return self._room(area_id).get("control", CONTROL_SWITCH)
+
+    def set_control(self, area_id: str, control: str) -> None:
+        self._room(area_id)["control"] = control
         self._save()
 
     def enabled(self, area_id: str, group: str, entity_id: str, default: bool) -> bool:
@@ -334,6 +370,53 @@ def actuator_is_open(hass: HomeAssistant, actuator: Actuator) -> bool | None:
     if state is None or state.state in ("unknown", "unavailable"):
         return None
     return state.state == "on"
+
+
+@callback
+def actuator_target(hass: HomeAssistant, actuator: Actuator) -> float | None:
+    """The target the valve's thermostat holds now; None if off or unknown."""
+    state = hass.states.get(actuator.setpoint_entity) if actuator.setpoint_entity else None
+    if state is None or state.state in ("unknown", "unavailable", "off"):
+        return None
+    try:
+        return float(state.attributes.get("temperature"))
+    except (TypeError, ValueError):
+        return None
+
+
+async def async_set_actuator_target(
+    hass: HomeAssistant, actuator: Actuator, target: float | None
+) -> None:
+    """Let the valve's thermostat regulate to target; None closes it."""
+    if target is None:
+        await async_command_actuator(hass, actuator, False)
+        return
+    if not actuator.setpoint_entity:
+        await async_command_actuator(hass, actuator, True)
+        return
+    data: dict[str, Any] = {"entity_id": actuator.setpoint_entity, "temperature": target}
+    if actuator.kind == KIND_CLIMATE:
+        data["hvac_mode"] = "heat"
+    await hass.services.async_call("climate", "set_temperature", data, blocking=False)
+
+
+async def async_send_room_temperature(
+    hass: HomeAssistant, actuator: Actuator, temperature: float | None
+) -> None:
+    """Have a thermostat regulate on the room temperature; None: on its own sensor."""
+    if temperature is None:
+        if actuator.own_sensor_entity:
+            await hass.services.async_call(
+                "button", "press", {"entity_id": actuator.own_sensor_entity}, blocking=False
+            )
+        return
+    if actuator.room_temperature_entity:
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": actuator.room_temperature_entity, "value": round(temperature, 1)},
+            blocking=False,
+        )
 
 
 async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_: bool) -> None:
@@ -471,7 +554,10 @@ __all__ = [
     "Source",
     "VTHERM_DOMAIN",
     "actuator_is_open",
+    "actuator_target",
     "async_command_actuator",
+    "async_send_room_temperature",
+    "async_set_actuator_target",
     "discover",
     "find_regulator",
     "layout_signature",

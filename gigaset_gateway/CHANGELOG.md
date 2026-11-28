@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.77
+
+- Thermostats get *Room temperature for regulation* (a number) and
+  *Regulate on own sensor* (a button). A value written to the number is sent
+  to the thermostat as the room temperature it regulates on, the way the
+  base's "thermostat with climate sensor" rule did; the button hands it back
+  to its own sensor. The thermostat then moves its valve in small steps to
+  its target instead of being driven fully open and closed. These commands
+  are not listed in the activity log.
+
 ## 1.0.76
 
 - A command a device rejected is shown in the activity log with the device

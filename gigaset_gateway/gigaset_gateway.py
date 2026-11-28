@@ -86,6 +86,7 @@ ACTIVITY_ACTION_LABELS = {
     "endnodes_cleanup": "Geräteliste der Base aufräumen",
     "endnodes_dump": "Geräteliste der Base auslesen",
     "endnode_command": "Gerätebefehl",
+    "thermostat_room_temperature": "Raumtemperatur an Thermostat",
     "siren_on": "Sirene an",
     "siren_off": "Sirene aus",
 }
@@ -104,7 +105,9 @@ ACTIVITY_MODE_LABELS = {
 }
 # Frequent commands (automations switching a plug) would push everything
 # else out of the short activity list, and their result is visible anyway.
-ACTIVITY_QUIET_ACTIONS = {"plug_on", "plug_off", "thermostat_setpoint"}
+ACTIVITY_QUIET_ACTIONS = {
+    "plug_on", "plug_off", "thermostat_setpoint", "thermostat_room_temperature",
+}
 # Newest entries first; kept small so the HA attribute stays well below 16 kB.
 ACTIVITY_LIMIT = 40
 # A device that keeps reporting is listed again after this much silence.
@@ -151,7 +154,7 @@ def rejected_command_text(body: str, known: dict[str, str]) -> tuple[str, str, s
     type_code = known.get(device_id, "")
     name = activity_device(type_code, device_id) if type_code else f"Gerät {device_id}"
     if operation.startswith("set=extemp"):
-        label = "Raumtemperatur von einem Klimasensor (Regel der Base)"
+        label = "Raumtemperatur für die Regelung"
     else:
         label = f"„{operation[:60]}“"
     text = f"{name} hat einen Befehl nicht angenommen: {label}."
@@ -274,6 +277,8 @@ DISCOVERY_SUFFIXES = (
     ("button", "_siren_off"),
     ("switch", "_switch"),
     ("switch", "_heating_valve"),
+    ("number", "_room_temperature"),
+    ("button", "_own_sensor"),
     ("event", "_button"),
 )
 
@@ -450,6 +455,8 @@ CONTROL_ACTIONS = {
     # "command".  Slovnik ULE prikazu neni v binarkach zakladny - ta text jen
     # prepolsi - ale pro um01 je vycteny z firmwaru uzlu, viz UM01_FIRMWARE.md.
     "endnode_command": ("endnode", lambda _device_id: ""),
+    # Raumtemperatur pro TS01 ("set=extemp,..."), viz ts01_room_temperature_command.
+    "thermostat_room_temperature": ("endnode", lambda _device_id: ""),
     # Termostat se ovlada pres puvodni ts01.set_setpoint(), aby zustal zachovan
     # priority_manager i retry po dalsim state/reportu spiciho koncoveho uzlu.
     "thermostat_setpoint": ("thermostat", lambda _device_id: ""),
@@ -505,6 +512,7 @@ CONTROL_ACTIONS_NEEDING_DEVICE = {
     "calibrate_step2",
     "cal_reset",
     "endnode_command",
+    "thermostat_room_temperature",
     "thermostat_setpoint",
     "siren_on",
     "siren_off",
@@ -535,6 +543,28 @@ TS01_VALVE_ON_THRESHOLD = 25
 TS01_VALVE_OFF_THRESHOLD = 5.5
 TS01_MIN_TEMPERATURE = Decimal("5")
 TS01_MAX_TEMPERATURE = Decimal("30")
+# A TS01 can regulate on a room temperature measured elsewhere instead of its
+# own sensor next to the radiator ("set=extemp,rule,<hundredths of a degree>",
+# the command of the base's "thermostat with climate sensor" rule); "off"
+# hands it back to its own sensor.  The thermostat then moves its valve in
+# small steps by itself instead of being driven fully open and closed.
+TS01_ROOM_TEMPERATURE_RE = re.compile(r"-?[0-9]{1,2}(?:\.[0-9]{1,2})?")
+TS01_ROOM_TEMPERATURE_MAX = Decimal("40")
+
+
+def ts01_room_temperature_command(payload: str) -> str:
+    """The thermostat command for a room temperature in °C, or "off"."""
+    value = str(payload).strip().lower()
+    if value in {"off", "none", ""}:
+        return "set=extemp,rule,off"
+    if TS01_ROOM_TEMPERATURE_RE.fullmatch(value) is None:
+        raise ValueError("Invalid room temperature")
+    temperature = Decimal(value)
+    if temperature > TS01_ROOM_TEMPERATURE_MAX:
+        raise ValueError("Room temperature is out of range")
+    # The base's own rule sends nothing below zero either.
+    temperature = max(temperature, Decimal(0))
+    return f"set=extemp,rule,{int((temperature * 100).to_integral_value())}"
 
 # Hlaseni z Lua knihoven zakladny.  Zadny jiny pristup k jejich logu neexistuje
 # (seriova konzole je ve firmwaru vypnuta), takze se vypisuji na stdout.
@@ -1299,7 +1329,7 @@ def normalize_control_request(item: dict[str, Any]) -> dict[str, str]:
     else:
         device_type = ""
     command = str(item.get("command", "")).strip().lower()
-    if action == "endnode_command":
+    if action in {"endnode_command", "thermostat_room_temperature"}:
         if ENDNODE_COMMAND_RE.fullmatch(command) is None:
             raise ValueError(f"Control request {request_id} has invalid command")
     elif action == "endnodes_cleanup":
@@ -1412,6 +1442,7 @@ class MqttBridge:
         client.subscribe(f"{self.base_topic}/+/+/set")
         client.subscribe(f"{self.base_topic}/ts01/+/setpoint/set")
         client.subscribe(f"{self.base_topic}/ts01/+/valve/set")
+        client.subscribe(f"{self.base_topic}/ts01/+/room_temperature/set")
         client.publish(f"{self.base_topic}/availability", "online", retain=True)
         if self.on_connected is not None:
             try:
@@ -1447,6 +1478,13 @@ class MqttBridge:
                 if mode in ALARM_MODES:
                     self.publish(f"{self.base_topic}/base/{parts[2]}/mode", mode)
                 self.command_handler(f"mode_{mode}", "", "", parts[2])
+            elif len(parts) == 5 and parts[1] == "ts01" and parts[3:5] == ["room_temperature", "set"]:
+                command = ts01_room_temperature_command(
+                    message.payload.decode("utf-8", "replace")
+                )
+                self.command_handler(
+                    "thermostat_room_temperature", "ts01", parts[2], "", command
+                )
             elif (
                 len(parts) == 5
                 and parts[1] == "ts01"
@@ -2126,6 +2164,40 @@ class MqttBridge:
                 "payload_on": "ON",
                 "payload_off": "OFF",
                 "unique_id": object_id + "_heating_valve",
+            },
+        )
+        # Written by a regulator (Raumheizung), so the thermostat regulates
+        # on the room temperature; there is no state to read back.
+        self.discovery(
+            "number",
+            object_id + "_room_temperature",
+            {
+                **common,
+                "name": "Room temperature for regulation",
+                "icon": "mdi:home-thermometer",
+                "command_topic": f"{root}/room_temperature/set",
+                "min": 0,
+                "max": float(TS01_ROOM_TEMPERATURE_MAX),
+                "step": 0.1,
+                "mode": "box",
+                "unit_of_measurement": "°C",
+                "device_class": "temperature",
+                "optimistic": True,
+                "entity_category": "config",
+                "unique_id": object_id + "_room_temperature",
+            },
+        )
+        self.discovery(
+            "button",
+            object_id + "_own_sensor",
+            {
+                **common,
+                "name": "Regulate on own sensor",
+                "icon": "mdi:thermometer-off",
+                "command_topic": f"{root}/room_temperature/set",
+                "payload_press": "off",
+                "entity_category": "config",
+                "unique_id": object_id + "_own_sensor",
             },
         )
         self.discovery(

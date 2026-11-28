@@ -164,7 +164,9 @@ Every paired node appears through MQTT discovery, grouped under the base:
   and a *Heating valve* switch (on = 30 °C target, off = 5 °C; unknown while
   the thermostat holds any other target, set by hand) to use the
   thermostat as the heater of a Generic thermostat helper that regulates by
-  a room sensor
+  a room sensor; *Room temperature for regulation* (number) makes the
+  thermostat regulate on a temperature measured elsewhere in the room, and
+  *Regulate on own sensor* (button) switches back to its built-in sensor
 - climate sensor (`cl01`): temperature and humidity, battery
 - plug (`sp01`, plug 2.0 `sp02`): switch
 - base: identifier, address, alarm state, alarm mode selector, a *Pairing*
