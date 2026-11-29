@@ -16,6 +16,16 @@ KIND_CLIMATE = "climate"
 # state...), should it still be installed.
 IGNORED_SOURCE_PLATFORMS = {DOMAIN, "versatile_thermostat"}
 
+# Sensors of a FRITZ!DECT thermostat that hold targets, not readings.
+FRITZ_SETPOINT_SUFFIXES = ("_comfort_temperature", "_eco_temperature", "_nextchange_temperature")
+
+# Where the times of a zone come from.  "fritzbox": the zone follows the
+# FRITZ!Box schedule of its FRITZ!DECT thermostats (comfort/eco at each
+# switching time, with the FRITZ!Box temperatures); "own": only what is set
+# in Home Assistant (by hand, a Fluvy heating schedule, automations).
+SCHEDULE_FRITZ = "fritzbox"
+SCHEDULE_OWN = "own"
+
 # binary_sensor device classes that count as a window of the zone.
 WINDOW_DEVICE_CLASSES = {"window", "door", "opening", "garage_door"}
 
@@ -77,6 +87,7 @@ ROLE_ACTUATOR = "actuator"
 ROLE_WINDOW = "window"
 ROLE_AUTO_WINDOW = "auto_window"
 ROLE_PRESET = "preset"
+ROLE_SCHEDULE = "schedule"
 ROLE_ZONE_CHOICE = "zone_choice"
 
 # Device holding the "which heating zone" choice of every area.

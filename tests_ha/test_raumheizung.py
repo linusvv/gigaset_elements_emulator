@@ -455,3 +455,93 @@ async def test_state_survives_a_restart(hass: HomeAssistant) -> None:
     assert state.state == "off"
     assert state.attributes["temperature"] == 19.5
     assert state.attributes["preset_mode"] == "eco"
+
+
+def _fritz(hass: HomeAssistant, area_id: str, ain: str, name: str, preset: str = "comfort") -> None:
+    """A FRITZ!DECT thermostat with its FRITZ!Box schedule sensors."""
+    entities = er.async_get(hass)
+    source = MockConfigEntry(domain="fritzbox")
+    source.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=source.entry_id, identifiers={("fritzbox", ain)}
+    )
+    dr.async_get(hass).async_update_device(device.id, area_id=area_id)
+    for domain, suffix, object_id, device_class in (
+        ("climate", "", name, None),
+        ("sensor", "_temperature", f"{name}_temperatur", "temperature"),
+        ("sensor", "_comfort_temperature", f"{name}_komfort", "temperature"),
+        ("sensor", "_eco_temperature", f"{name}_eco", "temperature"),
+        ("sensor", "_nextchange_temperature", f"{name}_naechste", "temperature"),
+        ("sensor", "_scheduled_preset", f"{name}_voreinstellung", None),
+        ("binary_sensor", "_window_open", f"{name}_fenster", None),
+    ):
+        entities.async_get_or_create(
+            domain, "fritzbox", f"{ain}{suffix}", suggested_object_id=object_id,
+            device_id=device.id, original_device_class=device_class,
+        )
+    hass.states.async_set(f"climate.{name}", "off", {**OPEN_ATTRS, "max_temp": 28, "temperature": None})
+    hass.states.async_set(f"sensor.{name}_temperatur", "19.0", {"device_class": "temperature"})
+    hass.states.async_set(f"sensor.{name}_komfort", "21.5", {"device_class": "temperature"})
+    hass.states.async_set(f"sensor.{name}_eco", "17.0", {"device_class": "temperature"})
+    hass.states.async_set(f"sensor.{name}_voreinstellung", preset)
+    hass.states.async_set(f"binary_sensor.{name}_fenster", "off")
+
+
+async def test_zone_follows_the_fritzbox_schedule(hass: HomeAssistant) -> None:
+    area = ar.async_get(hass).async_create("Linus")
+    _fritz(hass, area.id, "0739669", "linus_couch")
+    await _setup(hass)
+    zone = _entity(hass, "climate", f"{area.id}_climate")
+
+    # First start: the zone heats with the FRITZ!Box preset and temperature.
+    state = hass.states.get(zone)
+    assert state.state == "heat"
+    assert state.attributes["preset_mode"] == "comfort"
+    assert state.attributes["temperature"] == 21.5
+    assert state.attributes["schedule"] == "fritzbox"
+    assert float(hass.states.get(_entity(hass, "number", f"{area.id}_preset_comfort")).state) == 21.5
+    # Setpoints of the FRITZ!Box are no room temperature; its window detection counts.
+    assert er.async_get(hass).async_get_entity_id(
+        "switch", DOMAIN, f"{area.id}_source_sensor.linus_couch_komfort"
+    ) is None
+    assert [item["entity_id"] for item in state.attributes["windows"]] == [
+        "binary_sensor.linus_couch_fenster"
+    ]
+
+    # A switching time of the FRITZ!Box: eco, sent to the thermostat.
+    set_temperature = async_mock_service(hass, "climate", "set_temperature")
+    hass.states.async_set("climate.linus_couch", "heat", {**OPEN_ATTRS, "max_temp": 28, "temperature": 21.5})
+    hass.states.async_set("sensor.linus_couch_voreinstellung", "eco")
+    await hass.async_block_till_done()
+    state = hass.states.get(zone)
+    assert state.attributes["preset_mode"] == "eco"
+    assert state.attributes["temperature"] == 17.0
+    assert set_temperature[-1].data == {
+        "entity_id": "climate.linus_couch", "temperature": 17.0, "hvac_mode": "heat"
+    }
+
+    # Own schedule: the FRITZ!Box times no longer change the zone.
+    schedule = _entity(hass, "select", f"{area.id}_schedule")
+    await _component_entity(hass, schedule).async_select_option("Eigener Zeitplan (Home Assistant)")
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.linus_couch_voreinstellung", "comfort")
+    await hass.async_block_till_done()
+    assert hass.states.get(zone).attributes["preset_mode"] == "eco"
+
+
+async def test_untouched_zone_of_0_4_heats_once(hass: HomeAssistant) -> None:
+    area_id, _sensor = await _flur(hass)
+    entity_id = "climate.heizzone_flur"
+    er.async_get(hass).async_get_or_create(
+        "climate", DOMAIN, f"{area_id}_climate", suggested_object_id="heizzone_flur"
+    )
+    mock_restore_cache(
+        hass, [State(entity_id, "off", {"temperature": 20.0, "preset_mode": "none"})]
+    )
+    entry = await _setup(hass)
+    assert hass.states.get(entity_id).state == "heat"
+    # Only once: switched off, it stays off after a reload.
+    await _component_entity(hass, entity_id).async_turn_off()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "off"

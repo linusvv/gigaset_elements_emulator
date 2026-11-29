@@ -21,6 +21,7 @@ from .const import (
     IGNORED_SOURCE_PLATFORMS,
     KIND_CLIMATE,
     KIND_SWITCH,
+    FRITZ_SETPOINT_SUFFIXES,
     PRESET_DEFAULTS,
     WINDOW_DEVICE_CLASSES,
 )
@@ -56,6 +57,11 @@ class Actuator:
     # own sensor.
     room_temperature_entity: str | None = None
     own_sensor_entity: str | None = None
+    # FRITZ!DECT: the preset its FRITZ!Box schedule wants now (comfort/eco)
+    # and the FRITZ!Box temperatures of both.
+    schedule_entity: str | None = None
+    comfort_entity: str | None = None
+    eco_entity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,8 @@ def _actuator_kind(entry: er.RegistryEntry) -> str | None:
 def _is_window(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
     if entry.domain != "binary_sensor" or entry.platform in IGNORED_SOURCE_PLATFORMS:
         return False
+    if entry.platform == "fritzbox" and (entry.unique_id or "").endswith("_window_open"):
+        return True  # the FRITZ!DECT thermostat's own open-window detection
     device_class = entry.device_class or entry.original_device_class
     if device_class is None:
         state = hass.states.get(entry.entity_id)
@@ -133,6 +141,8 @@ def _is_window(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
 def _is_temperature(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
     if entry.domain != "sensor" or entry.platform in IGNORED_SOURCE_PLATFORMS:
         return False
+    if entry.platform == "fritzbox" and (entry.unique_id or "").endswith(FRITZ_SETPOINT_SUFFIXES):
+        return False  # target temperatures of a FRITZ!DECT thermostat, not readings
     device_class = entry.device_class or entry.original_device_class
     if device_class is None:
         state = hass.states.get(entry.entity_id)
@@ -159,18 +169,21 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
         for entry in enabled
         if entry.domain == "climate" and entry.device_id
     }
-    def by_suffix(domain: str, suffix: str) -> dict[str, str]:
+    def by_suffix(domain: str, suffix: str, platform: str = "mqtt") -> dict[str, str]:
         return {
             entry.device_id: entry.entity_id
             for entry in enabled
             if entry.domain == domain
-            and entry.platform == "mqtt"
+            and entry.platform == platform
             and entry.device_id
             and (entry.unique_id or "").endswith(suffix)
         }
 
     room_temperatures = by_suffix("number", "_room_temperature")
     own_sensors = by_suffix("button", "_own_sensor")
+    fritz_schedules = by_suffix("sensor", "_scheduled_preset", "fritzbox")
+    fritz_comfort = by_suffix("sensor", "_comfort_temperature", "fritzbox")
+    fritz_eco = by_suffix("sensor", "_eco_temperature", "fritzbox")
     for entry in enabled:
         kind = _actuator_kind(entry)
         area_id = _area_of(entry, devices) if kind else None
@@ -185,6 +198,9 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
                 setpoint,
                 room_temperatures.get(entry.device_id),
                 own_sensors.get(entry.device_id),
+                fritz_schedules.get(entry.device_id),
+                fritz_comfort.get(entry.device_id),
+                fritz_eco.get(entry.device_id),
             )
         )
         if entry.device_id:
@@ -286,7 +302,7 @@ def layout_signature(rooms: list[Room], candidates: list[Candidate]) -> tuple:
                 room.name,
                 tuple(source.entity_id for source in room.sources),
                 tuple(
-                    (actuator.entity_id, actuator.room_temperature_entity)
+                    (actuator.entity_id, actuator.room_temperature_entity, actuator.schedule_entity)
                     for actuator in room.actuators
                 ),
                 tuple(window.entity_id for window in room.windows),
@@ -310,9 +326,16 @@ def unique_ids(rooms: list[Room], candidates: list[Candidate]) -> set[str]:
         }
         ids |= {f"{base}_preset_{preset}" for preset in PRESET_DEFAULTS}
         ids |= {f"{base}_window_{window.entity_id}" for window in room.windows}
+        if has_fritz_schedule(room):
+            ids.add(f"{base}_schedule")
         ids |= {f"{base}_source_{source.entity_id}" for source in room.sources}
         ids |= {f"{base}_actuator_{actuator.entity_id}" for actuator in room.actuators}
     return ids
+
+
+def has_fritz_schedule(room: Room) -> bool:
+    """Whether the zone has a FRITZ!DECT thermostat with a FRITZ!Box schedule."""
+    return any(actuator.schedule_entity for actuator in room.actuators)
 
 
 def signal_settings(area_id: str) -> str:
@@ -357,6 +380,21 @@ class Settings:
 
     def set_preset_temperature(self, area_id: str, preset: str, value: float) -> None:
         self._room(area_id).setdefault("presets", {})[preset] = value
+        self._save()
+
+    def schedule(self, area_id: str, default: str) -> str:
+        return self._room(area_id).get("schedule", default)
+
+    def set_schedule(self, area_id: str, schedule: str) -> None:
+        self._room(area_id)["schedule"] = schedule
+        self._save()
+
+    def adopted(self, area_id: str) -> bool:
+        """Whether the zone's first start with its own thermostat is done."""
+        return bool(self._room(area_id).get("adopted"))
+
+    def set_adopted(self, area_id: str) -> None:
+        self._room(area_id)["adopted"] = True
         self._save()
 
     def auto_window(self, area_id: str) -> bool:
@@ -580,6 +618,7 @@ __all__ = [
     "async_send_room_temperature",
     "async_set_actuator_target",
     "discover",
+    "has_fritz_schedule",
     "layout_signature",
     "signal_settings",
     "unique_ids",

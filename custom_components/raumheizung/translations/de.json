@@ -40,6 +40,9 @@
     "select": {
       "fusion_method": {
         "name": "Sensoren kombinieren"
+      },
+      "schedule": {
+        "name": "Zeitplan"
       }
     },
     "number": {

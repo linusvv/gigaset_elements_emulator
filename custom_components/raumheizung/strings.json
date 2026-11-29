@@ -40,6 +40,9 @@
     "select": {
       "fusion_method": {
         "name": "Combine sensors"
+      },
+      "schedule": {
+        "name": "Schedule"
       }
     },
     "number": {

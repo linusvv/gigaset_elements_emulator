@@ -2,7 +2,9 @@
 
 It holds the zone's target, presets and on/off, and drives every valve of
 the zone: each thermostat gets the target and the zone's room temperature
-and moves its valve in small steps by itself.  An open window (a contact of
+and moves its valve in small steps by itself.  A zone with FRITZ!DECT
+thermostats can follow their FRITZ!Box schedule: at every switching time it
+takes over comfort or eco with the FRITZ!Box temperatures.  An open window (a contact of
 the zone, or a sudden drop of the room temperature) closes the valves until
 it is shut again.
 """
@@ -24,6 +26,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, EVENT_STATE_CHANGED, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -43,6 +46,8 @@ from .const import (
     PRESET_DEFAULTS,
     RECHECK_SECONDS,
     ROLE_CLIMATE,
+    SCHEDULE_FRITZ,
+    SCHEDULE_OWN,
     ROOM_TEMPERATURE_MIN_INTERVAL,
     ROOM_TEMPERATURE_REFRESH,
     ROOM_TEMPERATURE_STEP,
@@ -60,6 +65,8 @@ from .model import (
     actuator_target,
     async_send_room_temperature,
     async_set_actuator_target,
+    has_fritz_schedule,
+    signal_settings,
 )
 
 
@@ -118,11 +125,18 @@ class ZoneThermostat(RoomEntity, ClimateEntity, RestoreEntity):
         self._auto_window_since: float | None = None
         self._auto_window_timer = None
         self._readings: deque[tuple[float, float]] = deque()
+        # Restored at the untouched default of 0.4.0 (off, 20 °C, no preset)
+        self._untouched = False
 
     # ----------------------------------------------------------- set-up
 
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
+        self._untouched = last is not None and (
+            last.state == HVACMode.OFF
+            and parse_temperature(last.attributes.get(ATTR_TEMPERATURE)) == DEFAULT_TARGET
+            and last.attributes.get("preset_mode") in (None, PRESET_NONE)
+        )
         if last is not None:
             if last.state in (HVACMode.HEAT, HVACMode.OFF):
                 self._attr_hvac_mode = HVACMode(last.state)
@@ -145,6 +159,23 @@ class ZoneThermostat(RoomEntity, ClimateEntity, RestoreEntity):
                     [window.entity_id for window in self.room.windows],
                     self._windows_changed,
                 )
+            )
+
+        schedules = sorted(
+            {item.schedule_entity for item in self.room.actuators if item.schedule_entity}
+        )
+        if schedules:
+
+            @callback
+            def _fritz_changed(event) -> None:
+                old = event.data.get("old_state")
+                new = event.data.get("new_state")
+                # A switching time of the FRITZ!Box: the preset changed.
+                if old is not None and new is not None and old.state != new.state:
+                    self._follow_fritz(switch_on=True)
+
+            self.async_on_remove(
+                async_track_state_change_event(self.hass, schedules, _fritz_changed)
             )
 
         # The fused room temperature is our own sensor; its entity id is only
@@ -175,6 +206,9 @@ class ZoneThermostat(RoomEntity, ClimateEntity, RestoreEntity):
         @callback
         def _started(_hass) -> None:
             self._window_sensor_open = self._any_window_open()
+            self._first_start()
+            if self._follows_fritz() and self._attr_hvac_mode == HVACMode.HEAT:
+                self._follow_fritz(switch_on=False)
             self.async_write_ha_state()
             self.async_on_remove(
                 async_call_later(self.hass, STARTUP_CHECK_DELAY, self._valve_changed)
@@ -216,6 +250,7 @@ class ZoneThermostat(RoomEntity, ClimateEntity, RestoreEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
             **super().extra_state_attributes,
+            "schedule": self._schedule(),
             "window_open": self.window_open,
             "window_reason": (
                 "sensor" if self._window_sensor_open
@@ -306,6 +341,8 @@ class ZoneThermostat(RoomEntity, ClimateEntity, RestoreEntity):
             self._windows_changed(None)
         elif group == "auto_window" and not self.settings.auto_window(self.room.area_id):
             self._end_auto_window()
+        elif group == "schedule":
+            self._follow_fritz(switch_on=True)
         self.async_write_ha_state()
 
     @callback
@@ -313,6 +350,72 @@ class ZoneThermostat(RoomEntity, ClimateEntity, RestoreEntity):
         self._track_falling()
         self.async_write_ha_state()
         self.hass.async_create_task(self._send_room_temperature())
+
+    # --------------------------------------------------------- schedule
+
+    def _schedule(self) -> str:
+        default = SCHEDULE_FRITZ if has_fritz_schedule(self.room) else SCHEDULE_OWN
+        return self.settings.schedule(self.room.area_id, default)
+
+    def _follows_fritz(self) -> bool:
+        return has_fritz_schedule(self.room) and self._schedule() == SCHEDULE_FRITZ
+
+    def _first_start(self) -> None:
+        """Once per zone: take over what ran before.
+
+        A zone following a FRITZ!Box schedule heats right away, as its FRITZ!DECT
+        thermostats did on their own.  A zone left at the untouched default of
+        0.4.0 (off, 20 °C) heats as its Versatile Thermostat did.  A brand new
+        zone without either stays off.
+        """
+        if self.settings.adopted(self.room.area_id):
+            return
+        self.settings.set_adopted(self.room.area_id)
+        if self._follows_fritz():
+            self._follow_fritz(switch_on=True)
+        elif self._untouched:
+            self._attr_hvac_mode = HVACMode.HEAT
+            self.hass.async_create_task(self._apply())
+
+    def _fritz_preset(self) -> tuple[str, float | None] | None:
+        """The preset the FRITZ!Box schedule wants now, and its temperature."""
+        candidates = sorted(
+            (item for item in self.room.actuators if item.schedule_entity),
+            key=lambda item: not self._enabled(item),
+        )
+        for item in candidates:
+            state = self.hass.states.get(item.schedule_entity or "")
+            preset = state.state if state else None
+            if preset not in ("comfort", "eco"):
+                continue
+            source = item.comfort_entity if preset == "comfort" else item.eco_entity
+            reading = self.hass.states.get(source or "")
+            return preset, parse_temperature(reading.state) if reading else None
+        return None
+
+    @callback
+    def _follow_fritz(self, switch_on: bool) -> None:
+        """Take over the FRITZ!Box schedule's preset and temperature."""
+        if not self._follows_fritz():
+            return
+        wanted = self._fritz_preset()
+        if wanted is None:
+            return
+        preset, temperature = wanted
+        if temperature is not None and temperature != self.settings.preset_temperature(
+            self.room.area_id, preset
+        ):
+            # The FRITZ!Box temperature is the zone's preset temperature.
+            self.settings.set_preset_temperature(self.room.area_id, preset, temperature)
+            async_dispatcher_send(self.hass, signal_settings(self.room.area_id), "")
+        self._attr_preset_mode = preset
+        self._attr_target_temperature = self.settings.preset_temperature(
+            self.room.area_id, preset
+        )
+        if switch_on:
+            self._attr_hvac_mode = HVACMode.HEAT
+        self.async_write_ha_state()
+        self.hass.async_create_task(self._apply())
 
     # ---------------------------------------------------------- windows
 

@@ -34,7 +34,24 @@ batteries last much longer.
   device, a command lost on the radio) is put back, at most every
   15 minutes.
 - A FRITZ!DECT thermostat (`fritzbox` integration) gets the target and
-  regulates on its own sensor; closed is off. Not tested on hardware yet.
+  regulates on its own sensor; closed is off.
+
+## FRITZ!Box schedules
+
+A zone with FRITZ!DECT thermostats has a *Zeitplan* choice:
+
+- *FRITZ!Box-Zeitplan* (default): the zone follows the schedule set in the
+  FRITZ!Box. At every switching time it takes over *Komfort* or *Eco*,
+  with the FRITZ!Box temperatures (they become the zone's preset
+  temperatures), and switches on. Anything set in between (by hand, off,
+  another preset) holds until the next switching time, as on the
+  FRITZ!Box itself.
+- *Eigener Zeitplan (Home Assistant)*: the FRITZ!Box times are ignored; use
+  a Fluvy heating schedule or automations instead.
+
+The FRITZ!DECT open-window detection counts as a window of the zone, and
+the FRITZ!Box comfort, eco and next temperatures are not offered as room
+temperature sensors.
 
 ## Window detection
 
@@ -78,3 +95,11 @@ The *Heizventile* switch, *Ventilsteuerung*, *Regler*, *Regelstärke* and
 *Auto-TPI* are gone; their entities are removed on start. Delete the
 Versatile Thermostats that drove the zones, and point automations and
 heating schedules at the zone's new climate entity.
+
+## From 0.4 to 0.5
+
+Once per zone on the first start: a zone following a FRITZ!Box schedule
+switches on with the FRITZ!Box preset; a zone still at the untouched 0.4
+default (off, 20 °C) switches on, as its Versatile Thermostat heated
+before. Before 0.5, zones without a regulator switched their FRITZ!DECT
+thermostats off; they now run again.

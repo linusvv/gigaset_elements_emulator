@@ -14,11 +14,14 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from .const import (
     DOMAIN,
     ROLE_METHOD,
+    ROLE_SCHEDULE,
     ROLE_ZONE_CHOICE,
+    SCHEDULE_FRITZ,
+    SCHEDULE_OWN,
     ZONES_DEVICE,
 )
 from .fusion import METHOD_LABELS
-from .model import Candidate, Room, RoomEntity, Settings, signal_settings
+from .model import Candidate, Room, RoomEntity, Settings, has_fritz_schedule, signal_settings
 
 _BY_LABEL = {label: key for key, label in METHOD_LABELS.items()}
 
@@ -30,6 +33,9 @@ OPTION_JOIN = "Zu {}"
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities) -> None:
     data = entry.runtime_data
     entities: list = [FusionMethod(room, data.settings) for room in data.rooms]
+    entities.extend(
+        ScheduleSource(room, data.settings) for room in data.rooms if has_fritz_schedule(room)
+    )
     entities.extend(
         ZoneChoice(entry, data.settings, candidate, data.candidates, data.rooms)
         for candidate in data.candidates
@@ -57,6 +63,37 @@ class FusionMethod(RoomEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         self.settings.set_method(self.room.area_id, _BY_LABEL.get(option, "mean"))
         async_dispatcher_send(self.hass, signal_settings(self.room.area_id), "method")
+
+
+SCHEDULE_LABELS = {
+    SCHEDULE_FRITZ: "FRITZ!Box-Zeitplan",
+    SCHEDULE_OWN: "Eigener Zeitplan (Home Assistant)",
+}
+_SCHEDULE_BY_LABEL = {label: key for key, label in SCHEDULE_LABELS.items()}
+
+
+class ScheduleSource(RoomEntity, SelectEntity):
+    """Whether a zone with FRITZ!DECT thermostats follows their FRITZ!Box schedule."""
+
+    _role = ROLE_SCHEDULE
+    _attr_translation_key = "schedule"
+    _attr_icon = "mdi:calendar-clock"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = list(SCHEDULE_LABELS.values())
+
+    def __init__(self, room: Room, settings: Settings) -> None:
+        super().__init__(room, settings, "schedule")
+
+    async def async_added_to_hass(self) -> None:
+        self.follow_settings()
+
+    @property
+    def current_option(self) -> str:
+        return SCHEDULE_LABELS[self.settings.schedule(self.room.area_id, SCHEDULE_FRITZ)]
+
+    async def async_select_option(self, option: str) -> None:
+        self.settings.set_schedule(self.room.area_id, _SCHEDULE_BY_LABEL.get(option, SCHEDULE_FRITZ))
+        async_dispatcher_send(self.hass, signal_settings(self.room.area_id), "schedule")
 
 
 class ZoneChoice(SelectEntity):
