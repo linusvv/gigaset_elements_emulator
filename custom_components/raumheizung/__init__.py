@@ -1,16 +1,17 @@
-"""Raumheizung: one heating device per room for Versatile Thermostat.
+"""Raumheizung: one heating zone per room, with its own thermostat.
 
-For every area with a valve (Gigaset thermostat "Heating valve" switch,
-FRITZ!DECT thermostat) the integration creates a device with
+For every area with a valve (Gigaset thermostat, FRITZ!DECT thermostat) the
+integration creates a heating zone device with
 
-- a fused room temperature from the room's temperature sensors (each can be
-  switched on or off, mean / median / min / max),
-- one switch that opens or closes all of the room's valves,
-- the main settings of the Versatile Thermostat that drives that switch
-  (TPI coef_int, Auto-TPI), so all of it can be set from a dashboard.
+- a thermostat (target, presets, on/off) that drives every valve of the
+  zone: each thermostat gets the target and the zone's room temperature and
+  moves its valve in small steps by itself;
+- a fused room temperature from the zone's temperature sensors (each can be
+  switched on or off, mean / median / min / max);
+- window detection from the zone's window and door contacts (each can be
+  switched on or off) and from a sudden drop of the room temperature.
 
-The Versatile Thermostat itself is created once per room, with the room
-temperature as its sensor and the valves switch as its heater.
+Areas without a valve can join a zone with their sensors and windows.
 """
 
 from __future__ import annotations

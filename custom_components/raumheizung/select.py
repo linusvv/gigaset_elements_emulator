@@ -12,10 +12,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
-    CONTROL_MODULATING,
-    CONTROL_SWITCH,
     DOMAIN,
-    ROLE_CONTROL,
     ROLE_METHOD,
     ROLE_ZONE_CHOICE,
     ZONES_DEVICE,
@@ -29,17 +26,10 @@ OPTION_NONE = "Keine Heizzone"
 OPTION_OWN = "Eigene Heizzone"
 OPTION_JOIN = "Zu {}"
 
-CONTROL_LABELS = {
-    CONTROL_SWITCH: "Auf/Zu (Versatile Thermostat)",
-    CONTROL_MODULATING: "Stufenlos (Thermostate regeln)",
-}
-_CONTROL_BY_LABEL = {label: key for key, label in CONTROL_LABELS.items()}
-
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities) -> None:
     data = entry.runtime_data
     entities: list = [FusionMethod(room, data.settings) for room in data.rooms]
-    entities.extend(ControlMode(room, data.settings) for room in data.rooms)
     entities.extend(
         ZoneChoice(entry, data.settings, candidate, data.candidates, data.rooms)
         for candidate in data.candidates
@@ -67,31 +57,6 @@ class FusionMethod(RoomEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         self.settings.set_method(self.room.area_id, _BY_LABEL.get(option, "mean"))
         async_dispatcher_send(self.hass, signal_settings(self.room.area_id), "method")
-
-
-class ControlMode(RoomEntity, SelectEntity):
-    """Whether the zone's valves are switched or regulate on their own."""
-
-    _role = ROLE_CONTROL
-    _attr_translation_key = "control"
-    _attr_icon = "mdi:valve"
-    _attr_options = list(CONTROL_LABELS.values())
-
-    def __init__(self, room: Room, settings: Settings) -> None:
-        super().__init__(room, settings, "control")
-
-    async def async_added_to_hass(self) -> None:
-        self.follow_settings()
-
-    @property
-    def current_option(self) -> str:
-        return CONTROL_LABELS.get(
-            self.settings.control(self.room.area_id), CONTROL_LABELS[CONTROL_SWITCH]
-        )
-
-    async def async_select_option(self, option: str) -> None:
-        self.settings.set_control(self.room.area_id, _CONTROL_BY_LABEL.get(option, CONTROL_SWITCH))
-        async_dispatcher_send(self.hass, signal_settings(self.room.area_id), "control")
 
 
 class ZoneChoice(SelectEntity):

@@ -1,12 +1,13 @@
-"""Rooms, their sensors and valves, the stored settings and the VTherm link."""
+"""Rooms, their sensors, windows and valves, and the stored settings."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.const import EVENT_STATE_CHANGED
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -16,15 +17,16 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.storage import Store
 
 from .const import (
-    CONTROL_SWITCH,
     DOMAIN,
     IGNORED_SOURCE_PLATFORMS,
     KIND_CLIMATE,
     KIND_SWITCH,
-    REGULATOR_MISSING,
-    VTHERM_DOMAIN,
+    PRESET_DEFAULTS,
+    WINDOW_DEVICE_CLASSES,
 )
 from .fusion import METHOD_MEAN
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -57,12 +59,19 @@ class Actuator:
 
 
 @dataclass(frozen=True)
+class Window:
+    """A window or door contact in the room."""
+
+    entity_id: str
+    name: str
+
+
+@dataclass(frozen=True)
 class Room:
     """A heating zone: one or more areas regulated together.
 
     area_id is the zone's leading area (the one the others joined); its
-    entities keep that key, so a Versatile Thermostat set up for a single
-    room keeps working when more rooms join it.
+    entities keep that key, so they stay the same when more rooms join.
     """
 
     area_id: str
@@ -70,6 +79,7 @@ class Room:
     sources: tuple[Source, ...]
     actuators: tuple[Actuator, ...]
     members: tuple[str, ...] = ()
+    windows: tuple[Window, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,6 +118,16 @@ def _actuator_kind(entry: er.RegistryEntry) -> str | None:
     if entry.domain == "climate" and entry.platform == "fritzbox":
         return KIND_CLIMATE  # FRITZ!DECT 301/302 and compatible thermostats
     return None
+
+
+def _is_window(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
+    if entry.domain != "binary_sensor" or entry.platform in IGNORED_SOURCE_PLATFORMS:
+        return False
+    device_class = entry.device_class or entry.original_device_class
+    if device_class is None:
+        state = hass.states.get(entry.entity_id)
+        device_class = state.attributes.get("device_class") if state else None
+    return device_class in WINDOW_DEVICE_CLASSES
 
 
 def _is_temperature(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
@@ -185,6 +205,16 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
             )
         )
 
+    windows: dict[str, list[Window]] = {}
+    for entry in enabled:
+        if not _is_window(hass, entry):
+            continue
+        area_id = _area_of(entry, devices)
+        if area_id is not None:
+            windows.setdefault(area_id, []).append(
+                Window(entry.entity_id, _display_name(hass, entry))
+            )
+
     def area_name(area_id: str) -> str:
         area = areas.async_get_area(area_id)
         return area.name if area else area_id
@@ -233,6 +263,7 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
         names = tuple(area_name(item) for item in ordered)
         zone_sources = [source for item in ordered for source in sources.get(item, [])]
         zone_actuators = [actuator for item in ordered for actuator in actuators.get(item, [])]
+        zone_windows = [window for item in ordered for window in windows.get(item, [])]
         rooms.append(
             Room(
                 leader,
@@ -240,6 +271,7 @@ def discover(hass: HomeAssistant, settings: "Settings") -> tuple[list[Room], lis
                 tuple(sorted(zone_sources, key=lambda item: item.name)),
                 tuple(sorted(zone_actuators, key=lambda item: item.name)),
                 names,
+                tuple(sorted(zone_windows, key=lambda item: item.name)),
             )
         )
     return sorted(rooms, key=lambda room: room.name), candidates
@@ -257,6 +289,7 @@ def layout_signature(rooms: list[Room], candidates: list[Candidate]) -> tuple:
                     (actuator.entity_id, actuator.room_temperature_entity)
                     for actuator in room.actuators
                 ),
+                tuple(window.entity_id for window in room.windows),
             )
             for room in rooms
         ),
@@ -270,14 +303,13 @@ def unique_ids(rooms: list[Room], candidates: list[Candidate]) -> set[str]:
     for room in rooms:
         base = room.area_id
         ids |= {
+            f"{base}_climate",
             f"{base}_temperature",
-            f"{base}_valves",
             f"{base}_method",
-            f"{base}_regulator",
-            f"{base}_coef_int",
-            f"{base}_auto_tpi",
-            f"{base}_control",
+            f"{base}_auto_window",
         }
+        ids |= {f"{base}_preset_{preset}" for preset in PRESET_DEFAULTS}
+        ids |= {f"{base}_window_{window.entity_id}" for window in room.windows}
         ids |= {f"{base}_source_{source.entity_id}" for source in room.sources}
         ids |= {f"{base}_actuator_{actuator.entity_id}" for actuator in room.actuators}
     return ids
@@ -319,11 +351,19 @@ class Settings:
         self._room(area_id)["zone"] = choice
         self._save()
 
-    def control(self, area_id: str) -> str:
-        return self._room(area_id).get("control", CONTROL_SWITCH)
+    def preset_temperature(self, area_id: str, preset: str) -> float:
+        value = self._room(area_id).get("presets", {}).get(preset)
+        return float(value) if value is not None else PRESET_DEFAULTS[preset]
 
-    def set_control(self, area_id: str, control: str) -> None:
-        self._room(area_id)["control"] = control
+    def set_preset_temperature(self, area_id: str, preset: str, value: float) -> None:
+        self._room(area_id).setdefault("presets", {})[preset] = value
+        self._save()
+
+    def auto_window(self, area_id: str) -> bool:
+        return bool(self._room(area_id).get("auto_window", True))
+
+    def set_auto_window(self, area_id: str, value: bool) -> None:
+        self._room(area_id)["auto_window"] = value
         self._save()
 
     def enabled(self, area_id: str, group: str, entity_id: str, default: bool) -> bool:
@@ -339,6 +379,19 @@ class RuntimeData:
     settings: Settings
     rooms: list[Room]
     candidates: list[Candidate]
+
+
+async def _call(
+    hass: HomeAssistant, domain: str, service: str, data: dict[str, Any], blocking: bool = False
+) -> None:
+    """A service call to a valve that may fail (not there yet, unavailable).
+
+    One valve failing must not keep the others of the zone from their command.
+    """
+    try:
+        await hass.services.async_call(domain, service, data, blocking=blocking)
+    except HomeAssistantError as err:
+        _LOGGER.warning("%s.%s %s failed: %s", domain, service, data.get("entity_id"), err)
 
 
 @callback
@@ -397,7 +450,7 @@ async def async_set_actuator_target(
     data: dict[str, Any] = {"entity_id": actuator.setpoint_entity, "temperature": target}
     if actuator.kind == KIND_CLIMATE:
         data["hvac_mode"] = "heat"
-    await hass.services.async_call("climate", "set_temperature", data, blocking=False)
+    await _call(hass, "climate", "set_temperature", data, blocking=False)
 
 
 async def async_send_room_temperature(
@@ -406,12 +459,14 @@ async def async_send_room_temperature(
     """Have a thermostat regulate on the room temperature; None: on its own sensor."""
     if temperature is None:
         if actuator.own_sensor_entity:
-            await hass.services.async_call(
+            await _call(
+                hass,
                 "button", "press", {"entity_id": actuator.own_sensor_entity}, blocking=False
             )
         return
     if actuator.room_temperature_entity:
-        await hass.services.async_call(
+        await _call(
+            hass,
             "number",
             "set_value",
             {"entity_id": actuator.room_temperature_entity, "value": round(temperature, 1)},
@@ -427,7 +482,8 @@ async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_:
         state = hass.states.get(actuator.setpoint_entity)
         attrs = state.attributes if state else {}
         target = attrs.get("max_temp", 30) if open_ else attrs.get("min_temp", 5)
-        await hass.services.async_call(
+        await _call(
+            hass,
             "climate",
             "set_temperature",
             {"entity_id": actuator.setpoint_entity, "temperature": target},
@@ -435,7 +491,8 @@ async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_:
         )
         return
     if actuator.kind == KIND_SWITCH:
-        await hass.services.async_call(
+        await _call(
+            hass,
             "switch",
             "turn_on" if open_ else "turn_off",
             {"entity_id": actuator.entity_id},
@@ -445,33 +502,21 @@ async def async_command_actuator(hass: HomeAssistant, actuator: Actuator, open_:
     if open_:
         state = hass.states.get(actuator.entity_id)
         highest = state.attributes.get("max_temp", 28) if state else 28
-        await hass.services.async_call(
+        await _call(
+            hass,
             "climate",
             "set_temperature",
             {"entity_id": actuator.entity_id, "temperature": highest, "hvac_mode": "heat"},
             blocking=False,
         )
     else:
-        await hass.services.async_call(
+        await _call(
+            hass,
             "climate",
             "set_hvac_mode",
             {"entity_id": actuator.entity_id, "hvac_mode": "off"},
             blocking=False,
         )
-
-
-@callback
-def find_regulator(hass: HomeAssistant, valves_entity_id: str | None) -> str | None:
-    """The Versatile Thermostat that drives this room's valves switch."""
-    if not valves_entity_id:
-        return None
-    for state in hass.states.async_all("climate"):
-        over_switch = state.attributes.get("vtherm_over_switch")
-        if isinstance(over_switch, dict) and valves_entity_id in (
-            over_switch.get("underlying_entities") or []
-        ):
-            return state.entity_id
-    return None
 
 
 class RoomEntity(Entity):
@@ -502,18 +547,10 @@ class RoomEntity(Entity):
             "members": list(self.room.members),
         }
 
-    def valves_entity_id(self) -> str | None:
+    def temperature_entity_id(self) -> str | None:
         return er.async_get(self.hass).async_get_entity_id(
-            "switch", DOMAIN, f"{self.room.area_id}_valves"
+            "sensor", DOMAIN, f"{self.room.area_id}_temperature"
         )
-
-    def regulator(self) -> str | None:
-        return find_regulator(self.hass, self.valves_entity_id())
-
-    def regulator_attributes(self) -> dict[str, Any]:
-        regulator = self.regulator()
-        state = self.hass.states.get(regulator) if regulator else None
-        return dict(state.attributes) if state else {}
 
     def follow_settings(self) -> None:
         """Rewrite the state whenever the room's settings change."""
@@ -527,39 +564,22 @@ class RoomEntity(Entity):
     def _settings_changed(self, group: str = "") -> None:
         self.async_write_ha_state()
 
-    def follow_climates(self) -> None:
-        """Rewrite the state whenever a climate changes (the linked VTherm)."""
-
-        @callback
-        def _is_climate(event_data: Any) -> bool:
-            return str(event_data.get("entity_id", "")).startswith("climate.")
-
-        @callback
-        def _changed(_event: Event) -> None:
-            self.async_write_ha_state()
-
-        self.async_on_remove(
-            self.hass.bus.async_listen(EVENT_STATE_CHANGED, _changed, event_filter=_is_climate)
-        )
-
 
 __all__ = [
     "Actuator",
     "Candidate",
-    "REGULATOR_MISSING",
     "Room",
     "RoomEntity",
     "RuntimeData",
     "Settings",
     "Source",
-    "VTHERM_DOMAIN",
+    "Window",
     "actuator_is_open",
     "actuator_target",
     "async_command_actuator",
     "async_send_room_temperature",
     "async_set_actuator_target",
     "discover",
-    "find_regulator",
     "layout_signature",
     "signal_settings",
     "unique_ids",

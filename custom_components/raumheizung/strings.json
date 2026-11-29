@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Room heating",
-        "description": "Creates a device for every area with a heating valve (Gigaset thermostat with gateway 1.0.73+, FRITZ!DECT thermostat): a fused room temperature and a valves switch for Versatile Thermostat."
+        "description": "Creates a heating zone for every area with a heating valve (Gigaset thermostat with gateway 1.0.77+, FRITZ!DECT thermostat): a thermostat with presets and window detection, and a fused room temperature the valves regulate on."
       }
     },
     "abort": {
@@ -11,33 +11,52 @@
     }
   },
   "entity": {
+    "climate": {
+      "zone": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "none": "Manual",
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "away": "Away",
+              "frost": "Frost protection",
+              "boost": "Boost"
+            }
+          }
+        }
+      }
+    },
     "sensor": {
       "room_temperature": {
         "name": "Room temperature"
-      },
-      "regulator": {
-        "name": "Regulator"
       }
     },
     "switch": {
-      "valves": {
-        "name": "Heating valves"
-      },
-      "auto_tpi": {
-        "name": "Auto-TPI"
+      "auto_window": {
+        "name": "Detect open windows by temperature drop"
       }
     },
     "select": {
       "fusion_method": {
         "name": "Combine sensors"
-      },
-      "control": {
-        "name": "Valve control"
       }
     },
     "number": {
-      "coef_int": {
-        "name": "Control strength (coef_int)"
+      "preset_comfort": {
+        "name": "Comfort temperature"
+      },
+      "preset_eco": {
+        "name": "Eco temperature"
+      },
+      "preset_away": {
+        "name": "Away temperature"
+      },
+      "preset_frost": {
+        "name": "Frost protection temperature"
+      },
+      "preset_boost": {
+        "name": "Boost temperature"
       }
     }
   }

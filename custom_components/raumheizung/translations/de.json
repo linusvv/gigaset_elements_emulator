@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Raumheizung",
-        "description": "Legt für jeden Bereich mit einem Heizventil (Gigaset-Thermostat ab Gateway 1.0.73, FRITZ!DECT-Thermostat) ein Gerät mit fusionierter Raumtemperatur und einem Ventil-Schalter für Versatile Thermostat an."
+        "description": "Legt für jeden Bereich mit einem Heizventil (Gigaset-Thermostat ab Gateway 1.0.77, FRITZ!DECT-Thermostat) eine Heizzone an: ein Thermostat mit Voreinstellungen und Fenstererkennung und eine fusionierte Raumtemperatur, nach der die Ventile regeln."
       }
     },
     "abort": {
@@ -11,33 +11,52 @@
     }
   },
   "entity": {
+    "climate": {
+      "zone": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "none": "Händisch",
+              "comfort": "Komfort",
+              "eco": "Eco",
+              "away": "Abwesend",
+              "frost": "Frostschutz",
+              "boost": "Boost"
+            }
+          }
+        }
+      }
+    },
     "sensor": {
       "room_temperature": {
         "name": "Raumtemperatur"
-      },
-      "regulator": {
-        "name": "Regler"
       }
     },
     "switch": {
-      "valves": {
-        "name": "Heizventile"
-      },
-      "auto_tpi": {
-        "name": "Auto-TPI"
+      "auto_window": {
+        "name": "Offene Fenster am Temperatursturz erkennen"
       }
     },
     "select": {
       "fusion_method": {
         "name": "Sensoren kombinieren"
-      },
-      "control": {
-        "name": "Ventilsteuerung"
       }
     },
     "number": {
-      "coef_int": {
-        "name": "Regelstärke (coef_int)"
+      "preset_comfort": {
+        "name": "Komfort-Temperatur"
+      },
+      "preset_eco": {
+        "name": "Eco-Temperatur"
+      },
+      "preset_away": {
+        "name": "Abwesend-Temperatur"
+      },
+      "preset_frost": {
+        "name": "Frostschutz-Temperatur"
+      },
+      "preset_boost": {
+        "name": "Boost-Temperatur"
       }
     }
   }
