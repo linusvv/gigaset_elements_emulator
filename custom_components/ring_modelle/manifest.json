@@ -1,0 +1,11 @@
+{
+  "domain": "ring_modelle",
+  "name": "Ring-Modelle nachrüsten",
+  "codeowners": [],
+  "documentation": "https://github.com/linusvv/gigaset_elements_emulator/tree/main/custom_components/ring_modelle",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/linusvv/gigaset_elements_emulator/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
